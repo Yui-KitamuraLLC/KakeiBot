@@ -18,7 +18,6 @@ import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
-import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
@@ -32,53 +31,91 @@ public final class GoogleSheets {
     private static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
     private static final String SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets/";
     private static final String LAYOUT_FIELDS =
-            "sheets(properties(title,sheetType,gridProperties(rowCount,columnCount)),"
+            "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),"
                     + "protectedRanges(range,warningOnly,unprotectedRanges))";
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ReentrantLock masterWriteLock = new ReentrantLock();
 
-    public String checkLayout(String id) throws InterruptedException {
-        String token;
+    public LinkCheck checkLayout(String id) throws InterruptedException {
         try {
-            token = accessToken(READ_ONLY_SCOPE);
-        } catch (IOException failure) {
-            return failure.getMessage();
-        }
-
-        String spreadsheet = SHEETS_URL + id;
-        try {
-            HttpResponse<String> metadata = get(spreadsheet + "?fields=" + encode(LAYOUT_FIELDS), token);
-            if (metadata.statusCode() != 200) {
-                return requestFailure(metadata.statusCode());
-            }
-            SpreadsheetLayout layout = new SpreadsheetLayout(DataObject.fromJson(metadata.body()));
-            List<String> ranges = layout.ranges();
-            if (ranges.isEmpty()) {
-                return layout.result(DataArray.empty());
-            }
-            String rangeQuery = ranges.stream().map(range -> "ranges=" + encode(range))
-                    .collect(Collectors.joining("&"));
-            HttpResponse<String> values = get(spreadsheet + "/values:batchGet"
-                    + "?majorDimension=ROWS&valueRenderOption=FORMULA&fields=valueRanges(values)&" + rangeQuery, token);
-            if (values.statusCode() != 200) {
-                return requestFailure(values.statusCode());
-            }
-            String findings = layout.result(DataObject.fromJson(values.body()).getArray("valueRanges"));
+            String token = accessToken(READ_ONLY_SCOPE);
+            LayoutRead inspection = readLayout(id, token);
+            String findings = inspection.layout().result(inspection.values());
             if (findings == null) {
-                try {
-                    readMaster(id, token);
-                } catch (MasterFormatException failure) {
-                    return failure.getMessage();
-                }
+                readMaster(id, token);
+                return new LinkCheck(null, false);
             }
-            return findings;
+            return new LinkCheck(findings, true);
+        } catch (MasterFormatException failure) {
+            return new LinkCheck(failure.getMessage(), true);
+        } catch (SheetsFailure failure) {
+            return new LinkCheck(failure.getMessage(), false);
         } catch (IOException failure) {
-            return "Google Sheets API との通信に失敗しました。時間をおいて再試行してください。";
+            return new LinkCheck("Google Sheets API との通信に失敗しました。時間をおいて再試行してください。", false);
         } catch (RuntimeException failure) {
-            return "Google Sheets API からシート構成を取得できませんでした。";
+            return new LinkCheck("Google Sheets API からシート構成を取得できませんでした。", false);
         }
     }
+
+    public String initializeLayout(String id) throws InterruptedException {
+        try {
+            Access access = access(WRITE_SCOPE);
+            LayoutRead inspection = readLayout(id, access.token());
+            String conflicts = SpreadsheetLayout.summarize(inspection.layout().existingFindings(inspection.values()));
+            if (conflicts != null) {
+                return "既存のタブに構成の相違があるため、初期化を中止しました。\n" + conflicts;
+            }
+            boolean masterMissing = inspection.layout().missingSheets().stream()
+                    .anyMatch(spec -> SpreadsheetLayout.MASTER_NAME.equals(spec.title()));
+            if (!masterMissing) {
+                readMaster(id, access.token());
+            }
+            DataArray requests = SpreadsheetInitializer.requests(inspection.layout(), access.email());
+            if (requests.isEmpty()) {
+                return null;
+            }
+            DataObject payload = DataObject.empty().put("requests", requests);
+            HttpRequest write = request(SHEETS_URL + id + ":batchUpdate", access.token())
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
+            int status = http.send(write, HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status == 403) {
+                return "初期化には Bot のサービスアカウントの編集権限が必要です。";
+            }
+            if (status != 200) {
+                return "スプレッドシートを初期化できませんでした。タブ構成を確認して再試行してください。";
+            }
+            String findings = checkLayout(id).message();
+            return findings == null ? null : "初期化後の照合に失敗しました。\n" + findings;
+        } catch (MasterFormatException failure) {
+            return "既存の科目マスタに構成の相違があるため、初期化を中止しました。\n" + failure.getMessage();
+        } catch (SheetsFailure failure) {
+            return failure.getMessage();
+        } catch (IOException | RuntimeException failure) {
+            return "初期化の結果を確認できませんでした。時間をおいて再試行してください。";
+        }
+    }
+
+    private LayoutRead readLayout(String id, String token) throws IOException, InterruptedException {
+        String spreadsheet = SHEETS_URL + id;
+        SpreadsheetLayout layout = new SpreadsheetLayout(read(spreadsheet + "?fields=" + encode(LAYOUT_FIELDS), token));
+        List<String> ranges = layout.ranges();
+        if (ranges.isEmpty()) {
+            return new LayoutRead(layout, DataArray.empty());
+        }
+        String rangeQuery = ranges.stream().map(range -> "ranges=" + encode(range))
+                .collect(Collectors.joining("&"));
+        DataObject values = read(spreadsheet + "/values:batchGet"
+                + "?majorDimension=ROWS&valueRenderOption=FORMULA&fields=valueRanges(values)&" + rangeQuery, token);
+        return new LayoutRead(layout, values.getArray("valueRanges"));
+    }
+
+    public record LinkCheck(String message, boolean canInitialize) {}
+
+    private record LayoutRead(SpreadsheetLayout layout, DataArray values) {}
+
+    private record Access(String token, String email) {}
 
     public List<MasterAccount> readMaster(String id) throws IOException, InterruptedException {
         return readMaster(id, accessToken(READ_ONLY_SCOPE));
@@ -88,7 +125,7 @@ public final class GoogleSheets {
         HttpResponse<String> response = get(SHEETS_URL + id + "/values/" + masterRange("A1:E")
                 + "?valueRenderOption=UNFORMATTED_VALUE", token);
         if (response.statusCode() != 200) {
-            throw new IOException("科目マスタを読み込めませんでした。");
+            throw new SheetsFailure(requestFailure(response.statusCode()));
         }
         return parseMaster(response.body());
     }
@@ -128,6 +165,12 @@ public final class GoogleSheets {
         }
     }
 
+    private static final class SheetsFailure extends IOException {
+        SheetsFailure(String message) {
+            super(message);
+        }
+    }
+
     public boolean addMasterAccount(String id, String name, MasterAccount.Kind kind)
             throws IOException, InterruptedException {
         masterWriteLock.lockInterruptibly();
@@ -156,16 +199,29 @@ public final class GoogleSheets {
     }
 
     private static String accessToken(String scope) throws IOException {
+        return access(scope).token();
+    }
+
+    private static Access access(String scope) throws IOException {
         String keyFile = System.getenv(CREDENTIALS_ENV);
         if (keyFile == null || keyFile.isBlank()) {
-            throw new IOException("Bot の Google サービスアカウントが未設定です。");
+            throw new SheetsFailure("Bot の Google サービスアカウントが未設定です。");
         }
         try (var key = Files.newInputStream(Path.of(keyFile))) {
-            GoogleCredentials credentials = ServiceAccountCredentials.fromStream(key).createScoped(List.of(scope));
-            return credentials.refreshAccessToken().getTokenValue();
+            ServiceAccountCredentials credentials = ServiceAccountCredentials.fromStream(key);
+            String token = credentials.createScoped(List.of(scope)).refreshAccessToken().getTokenValue();
+            return new Access(token, credentials.getClientEmail());
         } catch (IOException | IllegalArgumentException failure) {
-            throw new IOException("Google サービスアカウントで認証できませんでした。Bot の認証設定を確認してください。");
+            throw new SheetsFailure("Google サービスアカウントで認証できませんでした。Bot の認証設定を確認してください。");
         }
+    }
+
+    private DataObject read(String url, String token) throws IOException, InterruptedException {
+        HttpResponse<String> response = get(url, token);
+        if (response.statusCode() != 200) {
+            throw new SheetsFailure(requestFailure(response.statusCode()));
+        }
+        return DataObject.fromJson(response.body());
     }
 
     private HttpResponse<String> get(String url, String token) throws IOException, InterruptedException {

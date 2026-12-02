@@ -1,0 +1,68 @@
+package pro.eng.yui.app.kakeibot.data.remote;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import net.dv8tion.jda.api.utils.data.DataArray;
+import net.dv8tion.jda.api.utils.data.DataObject;
+import org.junit.jupiter.api.Test;
+
+final class SpreadsheetInitializerTest {
+    @Test
+    void buildsOneAdditiveBatchWithProtectedTabsAndPresetMaster() {
+        DataArray batch = SpreadsheetInitializer.requests(new SpreadsheetLayout(DataObject.fromJson("""
+                {"sheets":[{"properties":{"sheetId":1,"title":"シート1"}}]}
+                """)), "bot@example.invalid");
+        assertEquals(15, batch.length());
+        Set<Integer> ids = new HashSet<>();
+        Map<String, DataArray> rows = new HashMap<>();
+        Map<String, DataArray> editable = new HashMap<>();
+        for (int i = 0; i < batch.length(); i += 3) {
+            DataObject properties = batch.getObject(i).getObject("addSheet").getObject("properties");
+            int id = properties.getInt("sheetId");
+            assertTrue(id != 1 && ids.add(id));
+            String title = properties.getString("title");
+            DataObject update = batch.getObject(i + 1).getObject("updateCells");
+            assertEquals(id, update.getObject("start").getInt("sheetId"));
+            rows.put(title, update.getArray("rows"));
+            DataObject protection = batch.getObject(i + 2).getObject("addProtectedRange")
+                    .getObject("protectedRange");
+            assertEquals(id, protection.getObject("range").getInt("sheetId"));
+            assertEquals(1, protection.getObject("range").toMap().size());
+            assertEquals("bot@example.invalid", protection.getObject("editors").getArray("users").getString(0));
+            editable.put(title, protection.getArray("unprotectedRanges"));
+        }
+        assertEquals(Set.of("入力画面", "仕訳帳", "貸借対照表", "支出推移表", "科目マスタ"), rows.keySet());
+        assertEquals("費目", value(rows.get("入力画面"), 4, 3).getString("stringValue"));
+        assertEquals("登録", value(rows.get("入力画面"), 28, 5).getString("stringValue"));
+        assertEquals("科目", value(rows.get("支出推移表"), 1, 5).getString("stringValue"));
+        assertEquals(3, editable.get("支出推移表").length());
+        assertEquals(0, editable.get("科目マスタ").length());
+        DataArray master = rows.get("科目マスタ");
+        assertEquals(21, master.length());
+        assertEquals("CASH", value(master, 2, 1).getString("stringValue"));
+        assertTrue(value(master, 2, 5).getBoolean("boolValue"));
+        assertEquals("BENEFITS", value(master, 21, 1).getString("stringValue"));
+    }
+
+    @Test
+    void makesNoRequestsForAlreadyPresentTabNames() {
+        SpreadsheetLayout layout = new SpreadsheetLayout(DataObject.fromJson("""
+                {"sheets":[{"properties":{"sheetId":1,"title":"入力画面"}},
+                           {"properties":{"sheetId":2,"title":"仕訳帳"}},
+                           {"properties":{"sheetId":3,"title":"貸借対照表"}},
+                           {"properties":{"sheetId":4,"title":"支出推移表"}},
+                           {"properties":{"sheetId":5,"title":"科目マスタ"}}]}
+                """));
+        assertTrue(SpreadsheetInitializer.requests(layout, "bot@example.invalid").isEmpty());
+    }
+
+    private static DataObject value(DataArray rows, int row, int column) {
+        return rows.getObject(row - 1).getArray("values").getObject(column - 1).getObject("userEnteredValue");
+    }
+}

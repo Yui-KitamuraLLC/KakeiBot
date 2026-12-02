@@ -2,6 +2,7 @@ package pro.eng.yui.app.kakeibot.data.remote;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +38,8 @@ final class SpreadsheetLayout {
 
     private final List<String> problems = new ArrayList<>();
     private final List<ValueCheck> checks = new ArrayList<>();
+    private final List<SheetSpec> missingSheets = new ArrayList<>();
+    private final Set<Integer> usedSheetIds = new HashSet<>();
 
     private static List<Label> inputLabels() {
         List<Label> labels = new ArrayList<>();
@@ -58,13 +61,16 @@ final class SpreadsheetLayout {
 
     SpreadsheetLayout(DataObject spreadsheet) {
         Map<String, DataObject> sheets = new HashMap<>();
-        spreadsheet.optArray("sheets").orElseGet(DataArray::empty).stream(DataArray::getObject)
-                .forEach(sheet -> sheets.put(sheet.getObject("properties").getString("title"), sheet));
+        spreadsheet.optArray("sheets").orElseGet(DataArray::empty).stream(DataArray::getObject).forEach(sheet -> {
+            DataObject properties = sheet.getObject("properties");
+            sheets.put(properties.getString("title"), sheet);
+            usedSheetIds.add(properties.getInt("sheetId", 0));
+        });
 
         for (SheetSpec spec : SHEETS) {
             DataObject sheet = sheets.get(spec.title());
             if (sheet == null) {
-                problems.add("「" + spec.title() + "」がありません。");
+                missingSheets.add(spec);
                 continue;
             }
             DataObject properties = sheet.getObject("properties");
@@ -90,9 +96,23 @@ final class SpreadsheetLayout {
         return checks.stream().map(check -> "'" + check.sheet() + "'!" + check.address()).toList();
     }
 
+    List<SheetSpec> missingSheets() {
+        return List.copyOf(missingSheets);
+    }
+
+    Set<Integer> usedSheetIds() {
+        return Set.copyOf(usedSheetIds);
+    }
+
     String result(DataArray valueRanges) {
+        List<String> findings = new ArrayList<>(existingFindings(valueRanges));
+        missingSheets.forEach(spec -> findings.add("「" + spec.title() + "」がありません。"));
+        return summarize(findings);
+    }
+
+    List<String> existingFindings(DataArray valueRanges) {
         if (valueRanges.length() != checks.size()) {
-            return "Google Sheets API からシート構成を取得できませんでした。";
+            throw new IllegalArgumentException("Incorrect number of value ranges.");
         }
         List<String> findings = new ArrayList<>(problems);
         for (int index = 0; index < checks.size(); index++) {
@@ -104,6 +124,10 @@ final class SpreadsheetLayout {
                         + String.join(" / ", check.expected()) + "」にしてください。");
             }
         }
+        return findings;
+    }
+
+    static String summarize(List<String> findings) {
         if (findings.isEmpty()) {
             return null;
         }
@@ -135,8 +159,8 @@ final class SpreadsheetLayout {
         problems.add("「" + spec.title() + "」をシート全体で保護してください（" + exceptions + "）。");
     }
 
-    private record SheetSpec(String title, int headerRow, List<String> headers, List<Label> labels,
-                             Set<GridRange> editable, String editableLabel) {
+    record SheetSpec(String title, int headerRow, List<String> headers, List<Label> labels,
+                     Set<GridRange> editable, String editableLabel) {
         int minimumRows() {
             return editable.stream().mapToInt(GridRange::endRow).reduce(headerRow, Math::max);
         }
@@ -148,11 +172,19 @@ final class SpreadsheetLayout {
         }
     }
 
-    private record Label(String cell, String text) {}
+    record Label(String cell, String text) {
+        int rowIndex() {
+            return Integer.parseInt(cell.substring(1)) - 1;
+        }
+
+        int columnIndex() {
+            return cell.charAt(0) - 'A';
+        }
+    }
 
     private record ValueCheck(String sheet, String address, List<String> expected) {}
 
-    private record GridRange(int startRow, int endRow, int startColumn, int endColumn) {
+    record GridRange(int startRow, int endRow, int startColumn, int endColumn) {
         private static final int UNBOUNDED = Integer.MAX_VALUE;
 
         static GridRange from(DataObject range) {

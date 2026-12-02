@@ -35,6 +35,8 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
     private static final String SAVE_SPREADSHEET = "kakei:config:spreadsheet:save";
+    private static final String START_SPREADSHEET = "kakei:sheet:start:";
+    private static final String CANCEL_SPREADSHEET = "kakei:sheet:cancel:";
     private static final String ADD_ACCOUNT = "kakei:config:accounts:add";
     private static final String ADD_CATEGORY = "kakei:config:categories:add";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
@@ -44,6 +46,7 @@ public final class KakeiInteractions extends ListenerAdapter {
     private final Set<String> allowedUsers;
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets googleSheets;
+    private final SpreadsheetLink spreadsheetLink;
     private String cachedMasterId;
     private Instant masterExpiresAt = Instant.EPOCH;
     private CompletableFuture<List<MasterAccount>> master;
@@ -54,6 +57,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         this.allowedUsers = allowedUsers;
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
+        this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
     }
 
     @Override
@@ -93,14 +97,25 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
-        if (!Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
+        boolean start = action.startsWith(START_SPREADSHEET);
+        boolean cancel = action.startsWith(CANCEL_SPREADSHEET);
+        if (!start && !cancel && !Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
             event.reply(ADMIN_ONLY).queue();
             return;
         }
-        if (OPEN_SPREADSHEET.equals(action)) {
+        if (start || cancel) {
+            String token = action.substring((start ? START_SPREADSHEET : CANCEL_SPREADSHEET).length());
+            event.deferEdit().queue(hook -> Thread.startVirtualThread(() -> {
+                String result = spreadsheetLink.choose(token, start);
+                if (start) {
+                    invalidateMaster();
+                }
+                hook.editOriginal(result).setComponents(List.of()).queue();
+            }));
+        } else if (OPEN_SPREADSHEET.equals(action)) {
             openSpreadsheet(event);
         } else {
             openMasterForm(event, ADD_ACCOUNT.equals(action));
@@ -159,8 +174,16 @@ public final class KakeiInteractions extends ListenerAdapter {
             event.reply("Google スプレッドシートの共有 URL または ID を入力してください。").queue();
             return;
         }
-        event.deferReply(false).queue(hook -> Thread.startVirtualThread(
-                () -> hook.editOriginal(connectSpreadsheet(id)).queue()));
+        event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
+            SpreadsheetLink.Response result = spreadsheetLink.select(id);
+            var reply = hook.editOriginal(result.message());
+            if (result.setupToken() != null) {
+                reply.setComponents(ActionRow.of(
+                        Button.success(START_SPREADSHEET + result.setupToken(), "新しく始める"),
+                        Button.secondary(CANCEL_SPREADSHEET + result.setupToken(), "キャンセル")));
+            }
+            reply.queue();
+        }));
     }
 
     private void addMasterEntry(ModalInteractionEvent event, boolean account) {
@@ -191,10 +214,7 @@ public final class KakeiInteractions extends ListenerAdapter {
             if (!googleSheets.addMasterAccount(id, name, kind)) {
                 return "同じ名前の項目が科目マスタにあります。";
             }
-            synchronized (this) {
-                masterExpiresAt = Instant.EPOCH;
-                master = null;
-            }
+            invalidateMaster();
             return "科目マスタに追加しました。";
         } catch (IOException failure) {
             return "科目マスタを更新できませんでした。Bot の編集権限とシート保護の設定を確認してください。";
@@ -202,6 +222,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             Thread.currentThread().interrupt();
             return "科目マスタの更新が中断されました。";
         }
+    }
+
+    private synchronized void invalidateMaster() {
+        master = null;
     }
 
     @Override
@@ -272,22 +296,6 @@ public final class KakeiInteractions extends ListenerAdapter {
             case "move" -> MasterAccount.Kind::isAccount;
             default -> kind -> false;
         };
-    }
-
-    private String connectSpreadsheet(String id) {
-        try {
-            String error = googleSheets.checkLayout(id);
-            if (error != null) {
-                return error;
-            }
-            spreadsheet.save(id);
-            return "スプレッドシートの構成を確認し、連携先を保存しました。";
-        } catch (IOException failure) {
-            return "スプレッドシート設定の保存に失敗しました。";
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            return "スプレッドシートの接続確認が中断されました。";
-        }
     }
 
     private String response(SlashCommandInteractionEvent event) {

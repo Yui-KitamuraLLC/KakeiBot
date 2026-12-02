@@ -1,27 +1,38 @@
 package pro.eng.yui.app.kakeibot.domain.model;
 
 import java.util.Arrays;
-import java.util.Set;
+import java.util.List;
 
 public record MasterAccount(String id, String name, Kind kind, boolean enabled) {
     public static final MasterAccount CASH = new MasterAccount("CASH", "現金", Kind.CASH, true);
 
-    private static final Set<String> PRESET_EXPENSE_IDS = Set.of(
-            "FOOD", "HOUSEHOLD_GOODS", "TRANSPORT", "GASOLINE", "WATER", "GAS", "ELECTRICITY",
-            "FIXED_LINE", "MOBILE_LINE", "MISC_EXPENSE", "HOUSING", "MEDICAL", "INSURANCE",
-            "SOCIAL_EXPENSE", "CLOTHING_BEAUTY", "LEISURE");
-    private static final Set<String> PRESET_INCOME_IDS = Set.of("SALARY", "PENSION", "BENEFITS");
+    public static final List<MasterAccount> PRESETS = List.of(
+            CASH,
+            new MasterAccount("FOOD", "食費", Kind.EXPENSE, true),
+            new MasterAccount("HOUSEHOLD_GOODS", "日用品", Kind.EXPENSE, true),
+            new MasterAccount("TRANSPORT", "交通費", Kind.EXPENSE, true),
+            new MasterAccount("GASOLINE", "ガソリン代", Kind.EXPENSE, true),
+            new MasterAccount("WATER", "水道", Kind.EXPENSE, true),
+            new MasterAccount("GAS", "ガス", Kind.EXPENSE, true),
+            new MasterAccount("ELECTRICITY", "電気", Kind.EXPENSE, true),
+            new MasterAccount("FIXED_LINE", "固定回線", Kind.EXPENSE, true),
+            new MasterAccount("MOBILE_LINE", "携帯回線", Kind.EXPENSE, true),
+            new MasterAccount("MISC_EXPENSE", "雑費", Kind.EXPENSE, true),
+            new MasterAccount("HOUSING", "住居費", Kind.EXPENSE, true),
+            new MasterAccount("MEDICAL", "医療費", Kind.EXPENSE, true),
+            new MasterAccount("INSURANCE", "保険料", Kind.EXPENSE, true),
+            new MasterAccount("SOCIAL_EXPENSE", "交際費", Kind.EXPENSE, true),
+            new MasterAccount("CLOTHING_BEAUTY", "衣服美容費", Kind.EXPENSE, true),
+            new MasterAccount("LEISURE", "趣味娯楽費", Kind.EXPENSE, true),
+            new MasterAccount("SALARY", "給料", Kind.INCOME, true),
+            new MasterAccount("PENSION", "年金", Kind.INCOME, true),
+            new MasterAccount("BENEFITS", "給付金", Kind.INCOME, true));
 
     public static boolean acceptsId(String id, Kind kind) {
         if (id.matches("MST-[a-f0-9-]{36}")) {
             return true;
         }
-        return switch (kind) {
-            case CASH -> CASH.id().equals(id);
-            case EXPENSE -> PRESET_EXPENSE_IDS.contains(id);
-            case INCOME -> PRESET_INCOME_IDS.contains(id);
-            default -> false;
-        };
+        return PRESETS.stream().anyMatch(preset -> preset.id().equals(id) && preset.kind() == kind);
     }
 
     public enum Classification {
