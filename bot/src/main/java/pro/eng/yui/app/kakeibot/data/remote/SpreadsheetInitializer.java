@@ -28,7 +28,7 @@ final class SpreadsheetInitializer {
 
     private static Object[][] cells(SpreadsheetLayout.SheetSpec spec) {
         boolean master = SpreadsheetLayout.MASTER_NAME.equals(spec.title());
-        boolean input = "入力画面".equals(spec.title());
+        boolean input = SpreadsheetLayout.INPUT_NAME.equals(spec.title());
         int rowCount = master ? MasterAccount.PRESETS.size() + 1 : input ? 32 : spec.minimumRows();
         Object[][] cells = new Object[rowCount][spec.minimumColumns()];
         for (int column = 0; column < spec.headers().size(); column++) {
@@ -58,10 +58,15 @@ final class SpreadsheetInitializer {
     }
 
     static void addHiddenLedger(DataArray requests, int sheetId, int rows, String editor) {
-        DataObject properties = DataObject.empty().put("sheetId", sheetId).put("title", SpreadsheetReports.LEDGER_TITLE)
-                .put("hidden", true).put("gridProperties", DataObject.empty().put("rowCount", rows).put("columnCount", 7));
         Object[][] cells = {{SpreadsheetReports.LEDGER_MARKER}, {},
                 SpreadsheetLayout.JOURNAL_HEADERS.toArray(String[]::new)};
+        addHiddenTab(requests, sheetId, SpreadsheetReports.LEDGER_TITLE, rows, 7, cells, editor);
+    }
+
+    static void addHiddenTab(DataArray requests, int sheetId, String title, int rows, int columns,
+                             Object[][] cells, String editor) {
+        DataObject properties = DataObject.empty().put("sheetId", sheetId).put("title", title)
+                .put("hidden", true).put("gridProperties", DataObject.empty().put("rowCount", rows).put("columnCount", columns));
         addTab(requests, properties, cells, DataArray.empty(), editor);
     }
 
@@ -85,6 +90,8 @@ final class SpreadsheetInitializer {
                 DataObject cell = DataObject.empty();
                 if (value instanceof String text && !text.isEmpty()) {
                     cell.put("userEnteredValue", DataObject.empty().put("stringValue", text));
+                } else if (value instanceof Formula formula) {
+                    cell.put("userEnteredValue", DataObject.empty().put("formulaValue", formula.value()));
                 } else if (value instanceof Boolean enabled) {
                     cell.put("userEnteredValue", DataObject.empty().put("boolValue", enabled));
                 }
@@ -96,6 +103,8 @@ final class SpreadsheetInitializer {
                 .put("start", DataObject.empty().put("sheetId", sheetId).put("rowIndex", 0).put("columnIndex", 0))
                 .put("rows", rows).put("fields", "userEnteredValue");
     }
+
+    record Formula(String value) {}
 
     private static DataArray editableRanges(SpreadsheetLayout.SheetSpec spec, int sheetId) {
         DataArray exceptions = DataArray.empty();

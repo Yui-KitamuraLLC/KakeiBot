@@ -29,7 +29,11 @@ final class SpreadsheetLink {
             try {
                 sheets.prepareReports(id);
             } finally {
-                sheets.addInstructions(id);
+                try {
+                    sheets.prepareInputRules(id);
+                } finally {
+                    sheets.addInstructions(id);
+                }
             }
         });
     }
@@ -104,7 +108,7 @@ final class SpreadsheetLink {
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException failure) {
-            LOGGER.warn("Spreadsheet report or setup instructions could not be prepared.");
+            LOGGER.warn("Spreadsheet reports, input rules or setup instructions could not be prepared.");
         }
     }
 

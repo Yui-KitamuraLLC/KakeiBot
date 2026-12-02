@@ -106,9 +106,21 @@ public final class BotMain {
             System.out.println("Linked spreadsheet reports verified.");
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
+            return;
         } catch (IOException | RuntimeException failure) {
             System.out.println("Linked spreadsheet report preparation failed.");
+        }
+        try {
+            String id = spreadsheet.currentId();
+            if (!id.isEmpty()) {
+                sheets.prepareInputRules(id);
+                System.out.println("Linked spreadsheet input rules ready.");
+            }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
             return;
+        } catch (IOException | RuntimeException failure) {
+            System.out.println("Linked spreadsheet input rules could not be prepared.");
         }
         try {
             // The sheet-entry instructions remain optional even if the service account cannot add a tab.

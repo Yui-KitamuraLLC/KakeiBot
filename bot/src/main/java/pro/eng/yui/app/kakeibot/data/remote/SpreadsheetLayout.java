@@ -12,6 +12,7 @@ import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
 final class SpreadsheetLayout {
+    static final String INPUT_NAME = "入力画面";
     static final String MASTER_NAME = "科目マスタ";
     static final List<String> MASTER_HEADERS = List.of("科目ID", "科目名", "分類", "区分", "有効");
     static final String JOURNAL_NAME = "仕訳帳";
@@ -22,7 +23,7 @@ final class SpreadsheetLayout {
             new GridRange(0, 1, 1, 2), new GridRange(0, 1, 3, 4), new GridRange(0, 1, 5, 6));
     private static final List<Label> DATE_LABELS = List.of(new Label("A1", "From"), new Label("C1", "To"));
     private static final List<SheetSpec> SHEETS = List.of(
-            new SheetSpec("入力画面", 0, List.of(),
+            new SheetSpec(INPUT_NAME, 0, List.of(),
                     inputLabels(),
                     Set.of(new GridRange(1, 7, 3, 4), new GridRange(8, 14, 3, 4),
                             new GridRange(15, 20, 3, 4), new GridRange(21, 28, 3, 4)),

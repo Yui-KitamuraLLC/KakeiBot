@@ -95,6 +95,41 @@ final class SpreadsheetInitializerTest {
         assertEquals(-1, SpreadsheetInstructions.availableSheetId(spreadsheet));
     }
 
+    @Test
+    void installsInputRulesWithoutWritingOverExistingInputValues() {
+        DataArray batch = SpreadsheetInputRules.requests(1, 2, 1000, "bot@example.invalid");
+        assertTrue(batch.getObject(0).getObject("addSheet").getObject("properties").getBoolean("hidden"));
+        DataObject update = batch.getObject(1).getObject("updateCells");
+        assertEquals(2, update.getObject("start").getInt("sheetId"));
+        DataArray rows = update.getArray("rows");
+        assertEquals(SpreadsheetInputRules.MARKER, value(rows, 1, 1).getString("stringValue"));
+        String paymentChoices = value(rows, 2, 2).getString("formulaValue");
+        assertTrue(paymentChoices.contains("'科目マスタ'!E2:E=TRUE"));
+        assertTrue(paymentChoices.contains("^(現金|預金|カード未払金)$"));
+        assertTrue(batch.getObject(2).getObject("addProtectedRange").getObject("protectedRange")
+                .getArray("unprotectedRanges").isEmpty());
+
+        Map<Integer, DataObject> rules = new HashMap<>();
+        for (int i = 3; i < batch.length(); i++) {
+            DataObject validation = batch.getObject(i).getObject("setDataValidation");
+            DataObject range = validation.getObject("range");
+            int row = range.getInt("endRowIndex");
+            assertEquals(row - 1, range.getInt("startRowIndex"));
+            assertEquals(1, range.getInt("sheetId"));
+            assertEquals(3, range.getInt("startColumnIndex"));
+            assertEquals(4, range.getInt("endColumnIndex"));
+            rules.put(row, validation.getObject("rule"));
+        }
+        assertEquals(Set.of(2, 3, 4, 5, 9, 10, 11, 12, 16, 17, 18, 19, 23, 24, 25, 26, 27), rules.keySet());
+        assertEquals("DATE_BETWEEN", rules.get(2).getObject("condition").getString("type"));
+        assertTrue(rules.get(24).getObject("condition").getArray("values").getObject(0)
+                .getString("userEnteredValue").contains("D24=INT(D24)"));
+        DataObject payment = rules.get(5);
+        assertTrue(payment.getBoolean("showCustomUi") && !payment.getBoolean("strict"));
+        assertEquals("='入力候補'!$B$2:$B", payment.getObject("condition").getArray("values")
+                .getObject(0).getString("userEnteredValue"));
+    }
+
     private static DataObject value(DataArray rows, int row, int column) {
         return rows.getObject(row - 1).getArray("values").getObject(column - 1).getObject("userEnteredValue");
     }

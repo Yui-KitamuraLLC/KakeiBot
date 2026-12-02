@@ -39,6 +39,7 @@ public final class GoogleSheets {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ReentrantLock masterWriteLock = new ReentrantLock();
     private final ReentrantLock reportLock = new ReentrantLock();
+    private final ReentrantLock inputRulesLock = new ReentrantLock();
     private String reportsReady = "";
     private int reportCapacity;
 
@@ -115,6 +116,42 @@ public final class GoogleSheets {
         }
     }
 
+    public void prepareInputRules(String id) throws IOException, InterruptedException {
+        inputRulesLock.lockInterruptibly();
+        try {
+            String spreadsheet = SHEETS_URL + id;
+            String token = accessToken(READ_ONLY_SCOPE);
+            Map<String, SpreadsheetReports.Tab> tabs = readTabs(spreadsheet, token);
+            if (tabs.containsKey(SpreadsheetInputRules.TITLE)) {
+                String markerRange = encode("'" + SpreadsheetInputRules.TITLE + "'!A1");
+                DataArray values = read(spreadsheet + "/values/" + markerRange, token)
+                        .optArray("values").orElseGet(DataArray::empty);
+                if (values.isEmpty() || !SpreadsheetInputRules.MARKER.equals(values.getArray(0).getString(0, ""))) {
+                    throw new IOException("既存の「入力候補」タブと名前が重複しています。");
+                }
+                return;
+            }
+            LayoutRead inspection = readLayout(id, token);
+            if (inspection.layout().result(inspection.values()) != null) {
+                throw new IOException("入力規則を適用する前にシート構成を確認してください。");
+            }
+            Set<Integer> ids = inspection.layout().usedSheetIds();
+            int choicesId = 1;
+            while (ids.contains(choicesId)) {
+                choicesId++;
+            }
+            int inputId = tabs.get(SpreadsheetLayout.INPUT_NAME).id();
+            int masterRows = tabs.get(SpreadsheetLayout.MASTER_NAME).rows();
+            Access writer = access(WRITE_SCOPE);
+            if (batchUpdate(spreadsheet, writer.token(),
+                    SpreadsheetInputRules.requests(inputId, choicesId, masterRows, writer.email())) != 200) {
+                throw new IOException("入力規則を適用できませんでした。Bot の編集権限を確認してください。");
+            }
+        } finally {
+            inputRulesLock.unlock();
+        }
+    }
+
     public void prepareReports(String id) throws IOException, InterruptedException {
         prepareReports(id, null, -1);
     }
@@ -131,16 +168,7 @@ public final class GoogleSheets {
             String spreadsheet = SHEETS_URL + id;
             Access reader = writer == null ? access(READ_ONLY_SCOPE) : writer;
             String authorization = reader.token();
-            DataArray metadata = read(spreadsheet
-                    + "?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
-                    authorization).getArray("sheets");
-            Map<String, SpreadsheetReports.Tab> tabs = new HashMap<>();
-            for (DataObject sheet : metadata.stream(DataArray::getObject).toList()) {
-                DataObject properties = sheet.getObject("properties");
-                DataObject grid = properties.optObject("gridProperties").orElseGet(DataObject::empty);
-                tabs.put(properties.getString("title"), new SpreadsheetReports.Tab(properties.getInt("sheetId", 0),
-                        grid.getInt("rowCount", 0), grid.getInt("columnCount", 0)));
-            }
+            Map<String, SpreadsheetReports.Tab> tabs = readTabs(spreadsheet, authorization);
             String ranges = SpreadsheetReports.ranges(tabs).stream().map(range -> "ranges=" + encode(range))
                     .collect(Collectors.joining("&"));
             if (entries < 0 || !tabs.containsKey(SpreadsheetReports.LEDGER_TITLE)) {
@@ -178,6 +206,21 @@ public final class GoogleSheets {
         } finally {
             reportLock.unlock();
         }
+    }
+
+    private Map<String, SpreadsheetReports.Tab> readTabs(String spreadsheet, String token)
+            throws IOException, InterruptedException {
+        DataArray metadata = read(spreadsheet
+                + "?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
+                token).getArray("sheets");
+        Map<String, SpreadsheetReports.Tab> tabs = new HashMap<>();
+        for (DataObject sheet : metadata.stream(DataArray::getObject).toList()) {
+            DataObject properties = sheet.getObject("properties");
+            DataObject grid = properties.optObject("gridProperties").orElseGet(DataObject::empty);
+            tabs.put(properties.getString("title"), new SpreadsheetReports.Tab(properties.getInt("sheetId", 0),
+                    grid.getInt("rowCount", 0), grid.getInt("columnCount", 0)));
+        }
+        return tabs;
     }
 
     private LayoutRead readLayout(String id, String token) throws IOException, InterruptedException {
