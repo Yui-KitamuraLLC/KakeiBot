@@ -53,6 +53,8 @@ public final class KakeiInteractions extends ListenerAdapter {
     private static final String ADD_CATEGORY = "kakei:config:categories:add";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
     private static final String ADMIN_ONLY = "設定を開けるのは管理者だけです。";
+    // Discord requires the initial response within three seconds, including the callback request.
+    private static final long AUTOCOMPLETE_TIMEOUT_MILLIS = 2600;
 
     private final String administratorId;
     private final DiscordUsers allowedUsers;
@@ -463,21 +465,33 @@ public final class KakeiInteractions extends ListenerAdapter {
             event.replyChoices(List.of()).queue();
             return;
         }
+        String filter = event.getFocusedOption().getValue().strip().toLowerCase(Locale.ROOT);
+        boolean planType = "plan".equals(event.getSubcommandGroup())
+                && "type".equals(event.getFocusedOption().getName());
+        if (planType) {
+            event.replyChoices(KakeiCommands.PLAN_TYPES.stream()
+                    .filter(choice -> choice.getName().contains(filter) || choice.getAsString().contains(filter))
+                    .toList()).queue();
+        }
         String id;
         try {
             id = spreadsheet.currentId();
         } catch (IOException failure) {
-            event.replyChoices(List.of()).queue();
+            id = "";
+        }
+        if (id.isEmpty()) {
+            if (!planType) {
+                event.replyChoices(List.of()).queue();
+            }
+            return;
+        }
+        CompletableFuture<List<MasterAccount>> masterLoad = masterAccounts(id);
+        if (planType) {
             return;
         }
         Predicate<MasterAccount.Kind> applicable = masterKinds(event);
-        if (id.isEmpty()) {
-            event.replyChoices(List.of()).queue();
-            return;
-        }
-        String filter = event.getFocusedOption().getValue().strip().toLowerCase(Locale.ROOT);
-        masterAccounts(id).handle((accounts, failure) -> failure == null ? accounts : List.<MasterAccount>of())
-                .completeOnTimeout(List.of(), 2200, TimeUnit.MILLISECONDS)
+        masterLoad.handle((accounts, failure) -> failure == null ? accounts : List.<MasterAccount>of())
+                .completeOnTimeout(List.of(), AUTOCOMPLETE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .thenAccept(accounts -> event.replyChoices(accounts.stream()
                         .filter(MasterAccount::enabled)
                         .filter(entry -> applicable.test(entry.kind()))
@@ -488,7 +502,8 @@ public final class KakeiInteractions extends ListenerAdapter {
     private synchronized CompletableFuture<List<MasterAccount>> masterAccounts(String id) {
         Instant now = Instant.now();
         if (master == null || !id.equals(cachedMasterId)
-                || master.isDone() && !now.isBefore(masterExpiresAt)) {
+                || master.isDone() && (master.isCompletedExceptionally() || master.getNow(List.of()).isEmpty()
+                        || !now.isBefore(masterExpiresAt))) {
             cachedMasterId = id;
             masterExpiresAt = now.plusSeconds(30);
             master = CompletableFuture.supplyAsync(() -> {
