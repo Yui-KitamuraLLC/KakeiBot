@@ -9,7 +9,7 @@ IntelliJ IDEA の **Open** で [`bot/pom.xml`](../../bot/pom.xml) を選び、�
 | `KAKEIBOT_DISCORD_APPLICATION_ID` | 家計ぼっとの Discord Application ID。 |
 | `KAKEIBOT_DISCORD_TOKEN` | 同じ Discord アプリの Bot トークン。 |
 | `KAKEIBOT_ADMIN_USER_ID` | `/kakei config` を利用できる管理者の Discord ユーザー ID。 |
-| `KAKEIBOT_ALLOWED_USER_IDS` | 管理者以外の許可ユーザー ID のカンマ区切り。省略時は管理者のみ。 |
+| `KAKEIBOT_ALLOWED_USER_IDS` | 管理者以外の初期許可ユーザー ID のカンマ区切り。利用者設定を保存するまではこの値を使う。保存後は Bot の利用者設定を使う。 |
 | `KAKEIBOT_GOOGLE_CREDENTIALS_FILE` | Google サービスアカウントの JSON キーへの絶対パス。スプレッドシート連携を使う場合に設定する。 |
 
 Windows ではリポジトリの `bot` ディレクトリで次を実行する。`JAVA_HOME` は使用する JDK 21 を指す。Linux では `sh ./mvnw verify` を使う。

@@ -27,7 +27,7 @@ public final class KakeiCommands {
                         new SubcommandData("move", "振替を登録する").addOptions(
                                 amount(true), masterOption("from", "振替元", true), masterOption("to", "振替先", true),
                                 date(false, "取引日"), memo()),
-                        new SubcommandData("view", "指定期間の支出を確認する").addOptions(period(true)),
+                        new SubcommandData("view", "期間を選んで支出を確認する").addOptions(period(false)),
                         new SubcommandData("fix", "取引を取り消すか訂正する").addOptions(
                                 text("id", "取引ID", true)),
                         new SubcommandData("config", "家計簿の設定を開く").addOptions(

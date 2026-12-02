@@ -2,6 +2,7 @@ package pro.eng.yui.app.kakeibot.discord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
@@ -13,6 +14,22 @@ import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 final class DiscordJournalTest {
+    @Test
+    void periodPresetsAndShortJapaneseDateInputsIncludeBothEndpoints() {
+        LocalDate today = LocalDate.of(2026, 1, 3);
+        var last = JournalInteractions.Period.preset("last", today);
+        assertEquals(LocalDate.of(2025, 12, 1), last.start());
+        assertEquals(LocalDate.of(2025, 12, 31), last.end());
+        assertEquals(LocalDate.of(2025, 12, 28), JournalInteractions.Period.preset("week", today).start());
+        assertEquals(LocalDate.of(2026, 1, 31), JournalInteractions.Period.preset("month", today).end());
+        var custom = JournalInteractions.Period.parse("1/2", "", today);
+        assertEquals(LocalDate.of(2026, 1, 2), custom.start());
+        assertEquals(today, custom.end());
+        assertEquals(today, JournalInteractions.Period.parse("2026/1/2", "2026-01-03", today).end());
+        assertThrows(IllegalArgumentException.class, () -> JournalInteractions.Period.parse("2/30", "", today));
+        assertThrows(IllegalArgumentException.class, () -> JournalInteractions.Period.parse("1/3", "1/2", today));
+    }
+
     @Test
     void mapsCreditCardPurchaseReimbursementAndIncomeToTheirLedgerSides() {
         var master = new ArrayList<>(MasterAccount.PRESETS);

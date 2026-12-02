@@ -40,6 +40,8 @@ final class SpreadsheetReportsTest {
         String trend = formula(formulas.get(3));
         assertTrue(trend.contains("SORT(UNIQUE(FILTER(keys,keys<>\"\")),1,TRUE)"));
         assertTrue(trend.contains("MAKEARRAY(ROWS(ordered),6"));
+        assertTrue(trend.contains("XLOOKUP(") && trend.contains("parsedates,dayvalue"));
+        assertTrue(trend.contains("(dates>=periodstart)*(dates<=periodend)*effective"));
         assertTrue(trend.contains("IF(SUM(expenseok)+SUM(incomeok)=0,\"該当なし\""));
         Map<String, SpreadsheetReports.Tab> installed = new HashMap<>(TABS);
         installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 7));
@@ -48,10 +50,15 @@ final class SpreadsheetReportsTest {
     }
 
     @Test
-    void replacesVersionTwoFormulasInPlaceWithoutMovingTheLedgerAgain() throws Exception {
+    void replacesExistingFormulasWithoutMovingTheLedgerAgain() throws Exception {
+        assertReportUpgrade("kakeibot-report-v2");
+        assertReportUpgrade("kakeibot-report-v3");
+    }
+
+    private static void assertReportUpgrade(String version) throws Exception {
         Map<String, SpreadsheetReports.Tab> installed = new HashMap<>(TABS);
         installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 7));
-        String old = "=LET(reportversion,\"kakeibot-report-v2\",CHOOSECOLS(1,2))";
+        String old = "=LET(reportversion,\"" + version + "\",CHOOSECOLS(1,2))";
         DataArray snapshot = DataArray.empty();
         for (int index = 0; index < 4; index++) {
             snapshot.add(DataObject.empty().put("values", DataArray.empty().add(DataArray.empty().add(old))));
@@ -62,7 +69,7 @@ final class SpreadsheetReportsTest {
         DataArray requests = SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid");
         assertEquals(4, formulas(requests).size());
         assertTrue(formulas(requests).stream().map(SpreadsheetReportsTest::formula)
-                .allMatch(value -> value.contains("kakeibot-report-v3") && !value.contains("CHOOSECOLS(")));
+                .allMatch(value -> value.contains("kakeibot-report-v4") && !value.contains("CHOOSECOLS(")));
         assertFalse(requests.stream(DataArray::getObject).anyMatch(request ->
                 request.optObject("copyPaste").isPresent() || request.optObject("addSheet").isPresent()));
     }

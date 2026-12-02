@@ -11,16 +11,21 @@ import java.util.stream.Collectors;
 import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
+import pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification;
+
 final class SpreadsheetReports {
     static final String LEDGER_TITLE = "仕訳原本";
     static final String LEDGER_MARKER = "kakeibot-ledger-v1";
     private static final String LEGACY_MARKER = "kakeibot-report-v1";
     private static final String PREVIOUS_MARKER = "kakeibot-report-v2";
-    private static final String MARKER = "kakeibot-report-v3";
+    private static final String CURRENT_LEGACY_MARKER = "kakeibot-report-v3";
+    private static final String MARKER = "kakeibot-report-v4";
     private static final String LEDGER = """
             txids,'仕訳原本'!A4:A,
             rawdates,'仕訳原本'!B4:B,
-            dates,ARRAYFORMULA(IF(ISNUMBER(rawdates),INT(rawdates),IFERROR(DATEVALUE(rawdates),0))),
+            parsedates,ARRAYFORMULA(IF(ISNUMBER(rawdates),INT(rawdates),IFERROR(DATEVALUE(rawdates),0))),
+            dates,MAP(txids,parsedates,LAMBDA(tx,dayvalue,IF(LEFT(tx,4)="FIX-",
+              XLOOKUP("TRN-"&RIGHT(tx,8),txids,parsedates,dayvalue),dayvalue))),
             debitids,'仕訳原本'!C4:C,
             creditids,'仕訳原本'!D4:D,
             amounts,'仕訳原本'!E4:E,
@@ -90,9 +95,9 @@ final class SpreadsheetReports {
                 master,'科目マスタ'!A2:C,
                 unrestricted,OR(F1="",F1="すべて"),
                 withinperiod,%s,
-                expenseok,ARRAYFORMULA(withinperiod*(IFNA(VLOOKUP(debitids,master,3,FALSE),"")="費用")*
+                expenseok,ARRAYFORMULA(withinperiod*(IFNA(VLOOKUP(debitids,master,3,FALSE),"")="%s")*
                   IF(unrestricted,1,((debitids=F1)+(IFNA(VLOOKUP(debitids,master,2,FALSE),"")=F1))>0)),
-                incomeok,ARRAYFORMULA(withinperiod*(IFNA(VLOOKUP(creditids,master,3,FALSE),"")="収益")*
+                incomeok,ARRAYFORMULA(withinperiod*(IFNA(VLOOKUP(creditids,master,3,FALSE),"")="%s")*
                   IF(unrestricted,1,((creditids=F1)+(IFNA(VLOOKUP(creditids,master,2,FALSE),"")=F1))>0)),
                 monthlabels,ARRAYFORMULA(TEXT(dates,"yyyy-mm")),
                 IF(%s,"期間を確認",IF(SUM(expenseok)+SUM(incomeok)=0,"該当なし",LET(
@@ -117,7 +122,7 @@ final class SpreadsheetReports {
                       3,IF(kind="1",IFNA(VLOOKUP(accountid,master,2,FALSE),accountid),""),
                       4,IF(kind="0","",incomevalue),5,IF(kind="0","",expensevalue),
                       6,IF(kind="0","",incomevalue-expensevalue)))))))))
-                """.formatted(PERIOD, BAD_PERIOD));
+                """.formatted(PERIOD, Classification.EXPENSE.label(), Classification.REVENUE.label(), BAD_PERIOD));
     }
 
     private static String formula(String defaultEnd, String body) {
@@ -173,6 +178,7 @@ final class SpreadsheetReports {
                 continue;
             }
             if (!(index == 0 && migration) && !managed(first, LEGACY_MARKER) && !managed(first, PREVIOUS_MARKER)
+                    && !managed(first, CURRENT_LEGACY_MARKER)
                     && !values.stream(DataArray::getArray).allMatch(row -> row.toList().stream().allMatch(""::equals))) {
                 throw new Conflict(report.title(), report.range());
             }
