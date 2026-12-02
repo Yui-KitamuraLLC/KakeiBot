@@ -50,6 +50,16 @@ public final class JournalStore {
 
     public JournalEntry register(String spreadsheetId, String principal, JournalSubmission submission, String source)
             throws IOException, InterruptedException {
+        return register(spreadsheetId, principal, submission, source, false).entry();
+    }
+
+    public Registration registerWithAccounts(String spreadsheetId, String principal, JournalSubmission submission,
+                                             String source) throws IOException, InterruptedException {
+        return register(spreadsheetId, principal, submission, source, true);
+    }
+
+    private Registration register(String spreadsheetId, String principal, JournalSubmission submission, String source,
+                                  boolean includeAccountsOnReplay) throws IOException, InterruptedException {
         writeLock.lockInterruptibly();
         try {
             SheetAccess journal = openJournal.open(spreadsheetId);
@@ -62,7 +72,11 @@ public final class JournalStore {
             for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
                 Slot slot = nextOperationSlot(journal, metadataId, key);
                 if (slot.operation() != null) {
-                    return replay(journal, slot.operation(), digest);
+                    JournalEntry entry = replay(journal, slot.operation(), digest);
+                    if (includeAccountsOnReplay && accounts == null) {
+                        accounts = journal.accounts();
+                    }
+                    return new Registration(entry, accounts == null ? List.of() : accounts);
                 }
                 if (accounts == null) {
                     accounts = journal.accounts();
@@ -74,7 +88,7 @@ public final class JournalStore {
                 journal.prepareReports(entries.size() + 1);
                 int status = journal.write(requests(sheetId, slot.id(), key, digest, entry));
                 if (status == 200) {
-                    return entry;
+                    return new Registration(entry, accounts);
                 }
                 if ((status != 400 && status != 409)
                         || (journal.metadata(slot.id()) == null && !journal.rows().containsKey(id))) {
@@ -160,6 +174,8 @@ public final class JournalStore {
     }
 
     private record Slot(int id, DataObject operation) {}
+
+    public record Registration(JournalEntry entry, List<MasterAccount> accounts) {}
 
     @FunctionalInterface
     interface OpenJournal {

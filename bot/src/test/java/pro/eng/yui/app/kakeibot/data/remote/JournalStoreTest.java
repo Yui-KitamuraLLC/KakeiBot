@@ -67,6 +67,9 @@ final class JournalStoreTest {
         JournalSubmission request = submission(key, 1200);
         assertThrows(IOException.class, () -> first.register("book", "123", request, "スプレッドシート"));
         assertEquals("TRN-26120001", restarted.register("book", "123", request, "スプレッドシート").id());
+        var registration = restarted.registerWithAccounts("book", "123", request, "スプレッドシート");
+        assertEquals("TRN-26120001", registration.entry().id());
+        assertEquals(MasterAccount.PRESETS, registration.accounts());
         assertThrows(JournalStore.OperationConflict.class,
                 () -> restarted.register("book", "123", submission(key, 1201), "スプレッドシート"));
         assertEquals(1, book.rows().size());

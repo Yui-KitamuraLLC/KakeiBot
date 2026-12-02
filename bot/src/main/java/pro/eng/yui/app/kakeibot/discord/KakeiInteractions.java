@@ -136,15 +136,15 @@ public final class KakeiInteractions extends ListenerAdapter {
             if (id.isEmpty()) {
                 return "先にスプレッドシートの連携先を設定してください。";
             }
-            JournalEntry entry;
+            JournalStore.Registration registration;
             try {
-                entry = journal.register(id, userId, request, "Discord");
+                registration = journal.registerWithAccounts(id, userId, request, "Discord");
             } catch (JournalStore.ReportConflict conflict) {
                 return conflict.getMessage();
             } catch (IOException failure) {
-                entry = journal.register(id, userId, request, "Discord");
+                registration = journal.registerWithAccounts(id, userId, request, "Discord");
             }
-            return registrationMessage(entry);
+            return registrationMessage(registration.entry(), registration.accounts());
         } catch (IllegalArgumentException failure) {
             return failure.getMessage();
         } catch (JournalStore.OperationConflict failure) {
@@ -163,12 +163,17 @@ public final class KakeiInteractions extends ListenerAdapter {
         return UUID.nameUUIDFromBytes(("kakeibot:discord:" + interactionId).getBytes(StandardCharsets.UTF_8));
     }
 
-    static String registrationMessage(JournalEntry entry) {
+    static String registrationMessage(JournalEntry entry, List<MasterAccount> accounts) {
         return "記帳しました **" + entry.id() + "**\n"
                 + "取引日 " + entry.date() + " / 金額 "
                 + NumberFormat.getIntegerInstance(Locale.JAPAN).format(entry.amount()) + " 円\n"
-                + "借方 " + entry.debit() + " / 貸方 " + entry.credit()
+                + "借方 " + accountName(accounts, entry.debit()) + " / 貸方 " + accountName(accounts, entry.credit())
                 + (entry.memo().isEmpty() ? "" : "\nメモ " + entry.memo());
+    }
+
+    private static String accountName(List<MasterAccount> accounts, String id) {
+        return accounts.stream().filter(account -> account.id().equals(id))
+                .map(MasterAccount::name).findFirst().orElse("科目名不明");
     }
 
     private static String optionalText(SlashCommandInteractionEvent event, String name) {
