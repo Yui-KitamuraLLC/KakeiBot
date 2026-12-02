@@ -52,7 +52,7 @@ java -jar target/kakeibot.jar
 
 初回のみ、VPS に Java 21 以上を用意し、`/usr/bin/java -version` で確認する。`/etc/kakeibot.env` を所有者 `root:root`・モード `0600` で作成し、上記の環境変数を `名前=値` の形式で設定する。Discord トークンはこのファイルで管理する。
 
-VPS で `/kakei view` の帳票画像を生成するため、日本語フォントを用意する。Debian・Ubuntu では `sudo apt-get install fontconfig fonts-noto-cjk` で導入できる。
+VPS のデプロイ時に `/kakei view` の帳票画像に必要な日本語フォントを確認する。日本語フォントがない場合は、Debian・Ubuntu の `apt-get` で `fontconfig` と `fonts-noto-cjk` を導入する。
 
 GitHub Actions の **Build and deploy KakeiBot to VPS** を `main` で手動実行し、モードを選ぶ。
 

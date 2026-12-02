@@ -47,6 +47,17 @@ if [[ $mode == register-commands ]]; then
   exit
 fi
 
+if ! command -v fc-list >/dev/null || [[ -z $(fc-list ':lang=ja' family) ]]; then
+  echo 'Installing Japanese fonts for report images.'
+  as_root apt-get update
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y fontconfig fonts-noto-cjk
+fi
+if [[ -z $(fc-list ':lang=ja' family) ]]; then
+  echo 'Japanese fonts are unavailable for report images.' >&2
+  exit 1
+fi
+echo 'Japanese fonts for report images verified.'
+
 as_root install -o root -g root -m 0644 kakeibot.service /etc/systemd/system/kakeibot.service
 as_root systemctl daemon-reload
 
@@ -86,7 +97,8 @@ show_report_status() {
   [[ $invocation =~ ^[a-f0-9]{32}$ ]] || return
   for _ in {1..15}; do
     status=$(as_root journalctl --quiet --no-pager --output=cat "_SYSTEMD_INVOCATION_ID=$invocation" |
-      grep -Fx -e 'Linked spreadsheet reports verified.' -e 'No linked spreadsheet is configured.' +        -e 'Linked spreadsheet report preparation failed.' | tail -n 1) || true
+      grep -Fx -e 'Linked spreadsheet reports verified.' -e 'No linked spreadsheet is configured.' \
+        -e 'Linked spreadsheet report preparation failed.' | tail -n 1) || true
     if [[ -n $status ]]; then
       printf '%s\n' "$status"
       return
