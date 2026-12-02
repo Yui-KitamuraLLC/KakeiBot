@@ -32,17 +32,39 @@ final class SpreadsheetReportsTest {
         for (int index = 0; index < formulas.size(); index++) {
             String formula = formula(formulas.get(index));
             assertTrue(formula.startsWith("=LET("));
+            assertFalse(formula.contains("CHOOSECOLS("));
+            assertTrue(formula.contains("rawdates,'仕訳原本'!B4:B"));
             assertBalancedDelimiters(formula);
             ranges.getObject(index).put("values", DataArray.empty().add(DataArray.empty().add(formula)));
         }
         String trend = formula(formulas.get(3));
-        assertTrue(trend.contains("SORT(lines,1,TRUE,rank,TRUE,3,TRUE)"));
-        assertFalse(trend.contains("1,3,4,5,6,7"));
-        assertTrue(trend.contains("MAKEARRAY(ROWS(groups),6"));
+        assertTrue(trend.contains("SORT(UNIQUE(FILTER(keys,keys<>\"\")),1,TRUE)"));
+        assertTrue(trend.contains("MAKEARRAY(ROWS(ordered),6"));
+        assertTrue(trend.contains("IF(SUM(expenseok)+SUM(incomeok)=0,\"該当なし\""));
         Map<String, SpreadsheetReports.Tab> installed = new HashMap<>(TABS);
         installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 7));
         ranges.getObject(5).put("values", DataArray.empty().add(DataArray.empty().add(SpreadsheetReports.LEDGER_MARKER)));
         assertTrue(SpreadsheetReports.requests(installed, ranges, 1000, "bot@example.invalid").isEmpty());
+    }
+
+    @Test
+    void replacesVersionTwoFormulasInPlaceWithoutMovingTheLedgerAgain() throws Exception {
+        Map<String, SpreadsheetReports.Tab> installed = new HashMap<>(TABS);
+        installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 7));
+        String old = "=LET(reportversion,\"kakeibot-report-v2\",CHOOSECOLS(1,2))";
+        DataArray snapshot = DataArray.empty();
+        for (int index = 0; index < 4; index++) {
+            snapshot.add(DataObject.empty().put("values", DataArray.empty().add(DataArray.empty().add(old))));
+        }
+        snapshot.add(DataObject.empty());
+        snapshot.add(DataObject.empty().put("values", DataArray.empty()
+                .add(DataArray.empty().add(SpreadsheetReports.LEDGER_MARKER))));
+        DataArray requests = SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid");
+        assertEquals(4, formulas(requests).size());
+        assertTrue(formulas(requests).stream().map(SpreadsheetReportsTest::formula)
+                .allMatch(value -> value.contains("kakeibot-report-v3") && !value.contains("CHOOSECOLS(")));
+        assertFalse(requests.stream(DataArray::getObject).anyMatch(request ->
+                request.optObject("copyPaste").isPresent() || request.optObject("addSheet").isPresent()));
     }
 
     @Test
@@ -90,7 +112,7 @@ final class SpreadsheetReportsTest {
         var legacy = requests.getObject(5).getObject("updateCells").getObject("range");
         assertEquals(8, legacy.getInt("startColumnIndex"));
         assertEquals(9, legacy.getInt("endColumnIndex"));
-        assertTrue(formula(formulas(requests).getFirst()).contains("'仕訳原本'!A4:G"));
+        assertTrue(formula(formulas(requests).getFirst()).contains("'仕訳原本'!A4:A"));
 
         values.getObject(4).put("values", DataArray.empty().add(DataArray.empty().add("=MYFORMULA()")));
         DataArray manual = SpreadsheetReports.requests(TABS, values, 1000, "bot@example.invalid");
