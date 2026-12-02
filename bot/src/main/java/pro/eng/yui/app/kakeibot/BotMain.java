@@ -16,9 +16,11 @@ import net.dv8tion.jda.api.entities.Activity;
 import pro.eng.yui.app.kakeibot.discord.GlobalCommandRegistration;
 import pro.eng.yui.app.kakeibot.discord.KakeiCommands;
 import pro.eng.yui.app.kakeibot.discord.KakeiInteractions;
+import pro.eng.yui.app.kakeibot.discord.PlanAlerts;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
+import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.http.JournalApi;
 
 public final class BotMain {
@@ -78,7 +80,11 @@ public final class BotMain {
             if (journalApi != null) {
                 Runtime.getRuntime().addShutdownHook(new Thread(journalApi::close, "kakeibot-api-shutdown"));
             }
-            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers, spreadsheet, sheets, journal));
+            PlanStore planStore = new PlanStore(stateDirectory);
+            var interactions = new KakeiInteractions(administratorId, allowedUsers, spreadsheet, sheets, journal, planStore);
+            bot.addEventListener(interactions);
+            var alerts = PlanAlerts.start(bot, planStore, interactions::mayUse);
+            Runtime.getRuntime().addShutdownHook(new Thread(alerts::shutdownNow, "kakeibot-alerts-shutdown"));
             String version = BotMain.class.getPackage().getImplementationVersion();
             if (version != null) {
                 bot.getPresence().setActivity(Activity.customStatus("v" + version));
