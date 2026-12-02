@@ -29,7 +29,9 @@ java -jar target/kakeibot.jar
 1. Google Cloud プロジェクトで [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) を有効にし、Bot 専用のサービスアカウントと JSON キーを用意する。[Google の設定手順](https://developers.google.com/workspace/guides/create-credentials#service-account)を参照。
 2. 連携先の Google スプレッドシートを、サービスアカウントのメールアドレスに「閲覧者」として共有する。ファイルの共有範囲は「制限付き」のままで利用できる。
 3. JSON キーをリポジトリ外に配置し、`KAKEIBOT_GOOGLE_CREDENTIALS_FILE` に絶対パスを設定して Bot を起動する。VPS では `/etc/kakeibot.env` に設定し、キーを `root:kakeibot` 所有・モード `0640` にしてサービスから読み取れる場所に置く。
-4. Discord の管理者アカウントで `/kakei config section:spreadsheet` を実行し、共有 URL または ID を入力する。Bot は[読み取り専用スコープ](https://developers.google.com/workspace/sheets/api/scopes)で [`spreadsheets.get`](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/get) を呼び、閲覧できた場合に ID を保存する。
+4. スプレッドシートに [指定のシート、見出し、保護範囲、既定科目](spreadsheet-layout.md) を設定する。
+5. Discord の管理者アカウントで `/kakei config section:spreadsheet` を実行し、共有 URL または ID を入力する。Bot は[読み取り専用スコープ](https://developers.google.com/workspace/sheets/api/scopes)でタブと保護範囲を取得し、見出し行と帳票のラベルを照合する。すべて一致した場合に ID を保存する。既存の連携先を照合するには、同じ設定画面で保存済みの ID を再送信する。
+6. Discord から科目を追加する場合はサービスアカウントをファイルの「編集者」に変更し、「科目マスタ」の保護範囲を編集できるユーザーに加える。通常の照合・候補取得では読み取り専用スコープを使い、追加時にのみ書き込みスコープを使う。
 
 連携先は Bot インスタンスごとに 1 件。保存先はローカルでは起動ディレクトリの `.kakeibot/spreadsheet-id`、VPS では systemd の `/var/lib/kakeibot/spreadsheet-id`。再起動や新リリースへの切り替え後も同じ設定を使う。
 

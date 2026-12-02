@@ -19,13 +19,13 @@ public final class KakeiCommands {
         return Commands.slash(NAME, "家計ぼっとの取引・予定・設定")
                 .addSubcommands(
                         new SubcommandData("out", "支出を登録する").addOptions(
-                                amount(true), text("category", "費目", true), text("from", "支払元", true),
+                                amount(true), masterOption("category", "費目", true), masterOption("from", "支払元", true),
                                 date(false, "取引日"), memo()),
                         new SubcommandData("in", "収入を登録する").addOptions(
-                                amount(true), text("category", "収入科目", true), text("to", "入金先", true),
+                                amount(true), masterOption("category", "収入科目", true), masterOption("to", "入金先", true),
                                 date(false, "取引日"), memo()),
                         new SubcommandData("move", "振替を登録する").addOptions(
-                                amount(true), text("from", "振替元", true), text("to", "振替先", true),
+                                amount(true), masterOption("from", "振替元", true), masterOption("to", "振替先", true),
                                 date(false, "取引日"), memo()),
                         new SubcommandData("view", "指定期間の支出を確認する").addOptions(period(true)),
                         new SubcommandData("fix", "取引を取り消すか訂正する").addOptions(
@@ -45,10 +45,10 @@ public final class KakeiCommands {
         return new SubcommandGroupData("plan", "入金予定と支払予定を管理する").addSubcommands(
                 new SubcommandData("add", "予定を登録する").addOptions(
                         planType(), date(true, "振込予定日または支払期限"),
-                        text("category", "収入科目（入金予定）", false), amount(false), memo(),
+                        masterOption("category", "収入科目（入金予定）", false), amount(false), memo(),
                         text("title", "支払内容（支払予定）", false)),
                 new SubcommandData("list", "予定を表示する").addOptions(
-                        planType(), period(false), text("category", "収入科目（入金予定）", false),
+                        planType(), period(false), masterOption("category", "収入科目（入金予定）", false),
                         text("state", "支払状態（支払予定）", false)
                                 .addChoice("未払い", "unpaid")
                                 .addChoice("支払済み", "paid")
@@ -62,6 +62,10 @@ public final class KakeiCommands {
 
     private static OptionData text(String name, String description, boolean required) {
         return new OptionData(OptionType.STRING, name, description, required);
+    }
+
+    private static OptionData masterOption(String name, String description, boolean required) {
+        return text(name, description, required).setAutoComplete(true);
     }
 
     private static OptionData amount(boolean required) {

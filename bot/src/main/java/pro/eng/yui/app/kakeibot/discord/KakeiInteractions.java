@@ -2,8 +2,14 @@ package pro.eng.yui.app.kakeibot.discord;
 
 import java.io.IOException;
 import java.time.LocalDate;
+import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
@@ -12,20 +18,25 @@ import net.dv8tion.jda.api.components.textinput.TextInput;
 import net.dv8tion.jda.api.components.textinput.TextInputStyle;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
+import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.callbacks.IModalCallback;
 import net.dv8tion.jda.api.interactions.callbacks.IReplyCallback;
 import net.dv8tion.jda.api.interactions.commands.OptionMapping;
+import net.dv8tion.jda.api.interactions.commands.Command;
 import net.dv8tion.jda.api.modals.Modal;
 
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
+import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
     private static final String SAVE_SPREADSHEET = "kakei:config:spreadsheet:save";
+    private static final String ADD_ACCOUNT = "kakei:config:accounts:add";
+    private static final String ADD_CATEGORY = "kakei:config:categories:add";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
     private static final String ADMIN_ONLY = "設定を開けるのは管理者だけです。";
 
@@ -33,6 +44,9 @@ public final class KakeiInteractions extends ListenerAdapter {
     private final Set<String> allowedUsers;
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets googleSheets;
+    private String cachedMasterId;
+    private Instant masterExpiresAt = Instant.EPOCH;
+    private CompletableFuture<List<MasterAccount>> master;
 
     public KakeiInteractions(String administratorId, Set<String> allowedUsers,
                              SpreadsheetConfig spreadsheet, GoogleSheets googleSheets) {
@@ -51,9 +65,22 @@ public final class KakeiInteractions extends ListenerAdapter {
             OptionMapping section = event.getOption("section");
             if (section == null) {
                 event.reply("設定項目を選んでください。")
-                        .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート")))
+                        .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート"),
+                                Button.secondary(ADD_ACCOUNT, "口座を追加"),
+                                Button.secondary(ADD_CATEGORY, "科目を追加")))
                         .queue();
                 return;
+            }
+            switch (section.getAsString()) {
+                case "accounts" -> {
+                    openMasterForm(event, true);
+                    return;
+                }
+                case "categories" -> {
+                    openMasterForm(event, false);
+                    return;
+                }
+                default -> {}
             }
             if (KakeiCommands.SPREADSHEET_SECTION.equals(section.getAsString())) {
                 openSpreadsheet(event);
@@ -65,14 +92,29 @@ public final class KakeiInteractions extends ListenerAdapter {
 
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
-        if (!OPEN_SPREADSHEET.equals(event.getComponentId())) {
+        String action = event.getComponentId();
+        if (!Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
             event.reply(ADMIN_ONLY).queue();
             return;
         }
-        openSpreadsheet(event);
+        if (OPEN_SPREADSHEET.equals(action)) {
+            openSpreadsheet(event);
+        } else {
+            openMasterForm(event, ADD_ACCOUNT.equals(action));
+        }
+    }
+
+    private void openMasterForm(IModalCallback interaction, boolean account) {
+        TextInput name = TextInput.create("name", TextInputStyle.SHORT).setMaxLength(80).build();
+        TextInput kind = TextInput.create("kind", TextInputStyle.SHORT).setMaxLength(20).build();
+        String kindLabel = account ? "区分（現金・預金・カード未払金・借入金）" : "区分（費目・収入科目）";
+        Modal modal = Modal.create(account ? ADD_ACCOUNT : ADD_CATEGORY, account ? "口座を追加" : "科目を追加")
+                .addComponents(Label.of(account ? "口座名" : "科目名", name), Label.of(kindLabel, kind))
+                .build();
+        interaction.replyModal(modal).queue();
     }
 
     private <T extends IModalCallback & IReplyCallback> void openSpreadsheet(T interaction) {
@@ -97,11 +139,16 @@ public final class KakeiInteractions extends ListenerAdapter {
 
     @Override
     public void onModalInteraction(ModalInteractionEvent event) {
-        if (!SAVE_SPREADSHEET.equals(event.getModalId())) {
+        String action = event.getModalId();
+        if (!Set.of(SAVE_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
             event.reply(ADMIN_ONLY).queue();
+            return;
+        }
+        if (!SAVE_SPREADSHEET.equals(action)) {
+            addMasterEntry(event, ADD_ACCOUNT.equals(action));
             return;
         }
         String id;
@@ -116,14 +163,125 @@ public final class KakeiInteractions extends ListenerAdapter {
                 () -> hook.editOriginal(connectSpreadsheet(id)).queue()));
     }
 
+    private void addMasterEntry(ModalInteractionEvent event, boolean account) {
+        var nameInput = event.getValue("name");
+        var kindInput = event.getValue("kind");
+        String name = nameInput == null ? "" : nameInput.getAsString().strip();
+        MasterAccount.Kind kind;
+        try {
+            kind = MasterAccount.Kind.parse(kindInput == null ? "" : kindInput.getAsString());
+            if (name.isBlank() || name.length() > 80 || name.chars().anyMatch(Character::isISOControl)
+                    || kind.isAccount() != account) {
+                throw new IllegalArgumentException();
+            }
+        } catch (IllegalArgumentException invalid) {
+            event.reply("名前と、画面に表示されている区分のいずれかを入力してください。").queue();
+            return;
+        }
+        event.deferReply(false).queue(hook -> Thread.startVirtualThread(
+                () -> hook.editOriginal(saveMasterEntry(name, kind)).queue()));
+    }
+
+    private String saveMasterEntry(String name, MasterAccount.Kind kind) {
+        try {
+            String id = spreadsheet.currentId();
+            if (id.isEmpty()) {
+                return "先にスプレッドシートの連携先を設定してください。";
+            }
+            if (!googleSheets.addMasterAccount(id, name, kind)) {
+                return "同じ名前の項目が科目マスタにあります。";
+            }
+            synchronized (this) {
+                masterExpiresAt = Instant.EPOCH;
+                master = null;
+            }
+            return "科目マスタに追加しました。";
+        } catch (IOException failure) {
+            return "科目マスタを更新できませんでした。Bot の編集権限とシート保護の設定を確認してください。";
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return "科目マスタの更新が中断されました。";
+        }
+    }
+
+    @Override
+    public void onCommandAutoCompleteInteraction(CommandAutoCompleteInteractionEvent event) {
+        if (!KakeiCommands.NAME.equals(event.getName())) {
+            return;
+        }
+        String userId = event.getUser().getId();
+        if (!administratorId.equals(userId) && !allowedUsers.contains(userId)) {
+            event.replyChoices(List.of()).queue();
+            return;
+        }
+        String id;
+        try {
+            id = spreadsheet.currentId();
+        } catch (IOException failure) {
+            event.replyChoices(List.of()).queue();
+            return;
+        }
+        Predicate<MasterAccount.Kind> applicable = masterKinds(event);
+        if (id.isEmpty()) {
+            event.replyChoices(List.of()).queue();
+            return;
+        }
+        String filter = event.getFocusedOption().getValue().strip().toLowerCase(Locale.ROOT);
+        masterAccounts(id).handle((accounts, failure) -> failure == null ? accounts : List.<MasterAccount>of())
+                .completeOnTimeout(List.of(), 2200, TimeUnit.MILLISECONDS)
+                .thenAccept(accounts -> event.replyChoices(accounts.stream()
+                        .filter(MasterAccount::enabled)
+                        .filter(entry -> applicable.test(entry.kind()))
+                        .filter(entry -> entry.name().toLowerCase(Locale.ROOT).contains(filter))
+                        .limit(25).map(entry -> new Command.Choice(entry.name(), entry.id())).toList()).queue());
+    }
+
+    private synchronized CompletableFuture<List<MasterAccount>> masterAccounts(String id) {
+        Instant now = Instant.now();
+        if (master == null || !id.equals(cachedMasterId)
+                || master.isDone() && !now.isBefore(masterExpiresAt)) {
+            cachedMasterId = id;
+            masterExpiresAt = now.plusSeconds(30);
+            master = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return googleSheets.readMaster(id);
+                } catch (IOException failure) {
+                    return List.of();
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    return List.of();
+                }
+            }, Thread::startVirtualThread);
+        }
+        return master;
+    }
+
+    private static Predicate<MasterAccount.Kind> masterKinds(CommandAutoCompleteInteractionEvent event) {
+        String command = event.getSubcommandName();
+        String option = event.getFocusedOption().getName();
+        if ("plan".equals(event.getSubcommandGroup())) {
+            OptionMapping type = event.getOption("type");
+            return kind -> type != null && "in".equals(type.getAsString()) && kind == MasterAccount.Kind.INCOME;
+        }
+        return switch (command == null ? "" : command) {
+            case "out" -> "category".equals(option) ? kind -> kind == MasterAccount.Kind.EXPENSE
+                    : kind -> kind == MasterAccount.Kind.CASH || kind == MasterAccount.Kind.DEPOSIT
+                            || kind == MasterAccount.Kind.CARD;
+            case "in" -> "category".equals(option) ? kind -> kind == MasterAccount.Kind.INCOME
+                    : kind -> kind == MasterAccount.Kind.CASH || kind == MasterAccount.Kind.DEPOSIT;
+            case "move" -> MasterAccount.Kind::isAccount;
+            default -> kind -> false;
+        };
+    }
+
     private String connectSpreadsheet(String id) {
         try {
-            String error = googleSheets.checkAccess(id);
+            String error = googleSheets.checkLayout(id);
             if (error != null) {
                 return error;
             }
             spreadsheet.save(id);
-            return "スプレッドシートの閲覧を確認し、設定を保存しました。";
+            return "スプレッドシートの構成を確認し、連携先を保存しました。";
         } catch (IOException failure) {
             return "スプレッドシート設定の保存に失敗しました。";
         } catch (InterruptedException failure) {
