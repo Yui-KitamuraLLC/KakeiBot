@@ -36,6 +36,8 @@ java -jar target/kakeibot.jar
 
 連携先は Bot インスタンスごとに 1 件。保存先はローカルでは起動ディレクトリの `.kakeibot/spreadsheet-id`、VPS では systemd の `/var/lib/kakeibot/spreadsheet-id`。再起動や新リリースへの切り替え後も同じ設定を使う。
 
+連携先の構成確認後、Bot は不足している「手順」タブを追加する。この操作にはサービスアカウントの編集権限が必要。シートからの登録を使う場合は、タブ内のコードとマニフェストを Apps Script に設定する。[仕訳登録 API の認証設定とリクエスト形式](sheets-api.md)
+
 ## さくらVPS
 
 [`deployVps.yml`](../../.github/workflows/deployVps.yml) は ChatGPTviaDiscord と同じ名前の `VPS_HOST`、`VPS_USERNAME`、`VPS_PASSWORD`、`VPS_HOST_FINGERPRINT` を GitHub Actions Secrets から取得する。このリポジトリで利用できるように設定する。必要に応じて `VPS_SUDO_PASSWORD` を設定する。省略時は SSH パスワードを sudo に使う。SSH ポートはリポジトリ変数 `VPS_PORT` で指定し、省略時は 22。
@@ -46,5 +48,7 @@ GitHub Actions の **Build and deploy KakeiBot to VPS** を `main` で手動実�
 
 - `register-commands` はグローバルコマンドを登録し、稼働中のサービスを再起動しない。
 - `deploy` はチェックサムを照合し、`/opt/kakeibot` のリリースを切り替えて `kakeibot.service` を起動する。新しい起動の READY と登録結果を確認できなければ直前のリリースに戻す。
+
+配備ログには、Discord の READY に加えて、保存済みの連携先に対する帳票準備の結果を表示する。連携先未設定の場合は、Discord のスプレッドシート設定を完了してから記帳する。
 
 ビルドとコマンド定義の検証は PR と `main` への push でも実行する。VPS への転送と有効化は手動ワークフローで行う。

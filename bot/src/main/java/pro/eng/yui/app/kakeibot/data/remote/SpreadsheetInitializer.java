@@ -20,16 +20,12 @@ final class SpreadsheetInitializer {
             do {
                 sheetId++;
             } while (!usedIds.add(sheetId));
-            requests.add(DataObject.empty().put("addSheet", DataObject.empty().put("properties",
-                    DataObject.empty().put("sheetId", sheetId).put("title", spec.title()))));
-            requests.add(DataObject.empty().put("updateCells", cells(spec, sheetId)));
-            requests.add(DataObject.empty().put("addProtectedRange",
-                    DataObject.empty().put("protectedRange", protection(spec, sheetId, editor))));
+            addTab(requests, sheetId, spec.title(), cells(spec), editableRanges(spec, sheetId), editor);
         }
         return requests;
     }
 
-    private static DataObject cells(SpreadsheetLayout.SheetSpec spec, int sheetId) {
+    private static Object[][] cells(SpreadsheetLayout.SheetSpec spec) {
         boolean master = SpreadsheetLayout.MASTER_NAME.equals(spec.title());
         int rowCount = master ? MasterAccount.PRESETS.size() + 1 : spec.minimumRows();
         Object[][] cells = new Object[rowCount][spec.minimumColumns()];
@@ -46,6 +42,22 @@ final class SpreadsheetInitializer {
                         preset.kind().classification().label(), preset.kind().label(), preset.enabled()};
             }
         }
+        return cells;
+    }
+
+    static void addTab(DataArray requests, int sheetId, String title, Object[][] cells,
+                       DataArray exceptions, String editor) {
+        requests.add(DataObject.empty().put("addSheet", DataObject.empty().put("properties",
+                DataObject.empty().put("sheetId", sheetId).put("title", title))));
+        requests.add(DataObject.empty().put("updateCells", updateCells(cells, sheetId)));
+        DataObject protection = DataObject.empty().put("range", DataObject.empty().put("sheetId", sheetId))
+                .put("warningOnly", false).put("unprotectedRanges", exceptions)
+                .put("editors", DataObject.empty().put("users", DataArray.empty().add(editor)));
+        requests.add(DataObject.empty().put("addProtectedRange",
+                DataObject.empty().put("protectedRange", protection)));
+    }
+
+    private static DataObject updateCells(Object[][] cells, int sheetId) {
         DataArray rows = DataArray.empty();
         for (Object[] row : cells) {
             DataArray values = DataArray.empty();
@@ -65,15 +77,13 @@ final class SpreadsheetInitializer {
                 .put("rows", rows).put("fields", "userEnteredValue");
     }
 
-    private static DataObject protection(SpreadsheetLayout.SheetSpec spec, int sheetId, String editor) {
+    private static DataArray editableRanges(SpreadsheetLayout.SheetSpec spec, int sheetId) {
         DataArray exceptions = DataArray.empty();
         for (SpreadsheetLayout.GridRange range : spec.editable()) {
             exceptions.add(DataObject.empty().put("sheetId", sheetId)
                     .put("startRowIndex", range.startRow()).put("endRowIndex", range.endRow())
                     .put("startColumnIndex", range.startColumn()).put("endColumnIndex", range.endColumn()));
         }
-        return DataObject.empty().put("range", DataObject.empty().put("sheetId", sheetId))
-                .put("warningOnly", false).put("unprotectedRanges", exceptions)
-                .put("editors", DataObject.empty().put("users", DataArray.empty().add(editor)));
+        return exceptions;
     }
 }

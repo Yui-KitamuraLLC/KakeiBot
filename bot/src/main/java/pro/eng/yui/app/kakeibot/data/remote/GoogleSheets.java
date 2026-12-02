@@ -11,8 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
@@ -28,14 +30,17 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 public final class GoogleSheets {
     private static final String CREDENTIALS_ENV = "KAKEIBOT_GOOGLE_CREDENTIALS_FILE";
     private static final String READ_ONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
-    private static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
-    private static final String SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets/";
+    static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
+    static final String SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets/";
     private static final String LAYOUT_FIELDS =
             "sheets(properties(sheetId,title,sheetType,gridProperties(rowCount,columnCount)),"
                     + "protectedRanges(range,warningOnly,unprotectedRanges))";
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ReentrantLock masterWriteLock = new ReentrantLock();
+    private final ReentrantLock reportLock = new ReentrantLock();
+    private String reportsReady = "";
+    private int reportCapacity;
 
     public LinkCheck checkLayout(String id) throws InterruptedException {
         try {
@@ -75,11 +80,7 @@ public final class GoogleSheets {
             if (requests.isEmpty()) {
                 return null;
             }
-            DataObject payload = DataObject.empty().put("requests", requests);
-            HttpRequest write = request(SHEETS_URL + id + ":batchUpdate", access.token())
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
-            int status = http.send(write, HttpResponse.BodyHandlers.discarding()).statusCode();
+            int status = batchUpdate(SHEETS_URL + id, access.token(), requests);
             if (status == 403) {
                 return "初期化には Bot のサービスアカウントの編集権限が必要です。";
             }
@@ -94,6 +95,85 @@ public final class GoogleSheets {
             return failure.getMessage();
         } catch (IOException | RuntimeException failure) {
             return "初期化の結果を確認できませんでした。時間をおいて再試行してください。";
+        }
+    }
+
+    public void addInstructions(String id) throws IOException, InterruptedException {
+        String spreadsheet = SHEETS_URL + id;
+        String metadataUrl = spreadsheet + "?fields=sheets(properties(sheetId,title))";
+        String token = accessToken(READ_ONLY_SCOPE);
+        DataObject metadata = read(metadataUrl, token);
+        int sheetId = SpreadsheetInstructions.availableSheetId(metadata);
+        if (sheetId < 0) {
+            return;
+        }
+        Access writer = access(WRITE_SCOPE);
+        int status = batchUpdate(spreadsheet, writer.token(), SpreadsheetInstructions.requests(sheetId, writer.email()));
+        if (status != 200 && (status != 400 && status != 409
+                || SpreadsheetInstructions.availableSheetId(read(metadataUrl, token)) >= 0)) {
+            throw new IOException("任意の「手順」タブを追加できませんでした。");
+        }
+    }
+
+    public void prepareReports(String id) throws IOException, InterruptedException {
+        prepareReports(id, null, -1);
+    }
+
+    void prepareReports(String id, String token, int entries) throws IOException, InterruptedException {
+        reportLock.lockInterruptibly();
+        try {
+            if (id.equals(reportsReady)) {
+                if (entries >= 0 && SpreadsheetReports.rowCapacity(entries) <= reportCapacity) {
+                    return;
+                }
+                reportsReady = "";
+            }
+            String spreadsheet = SHEETS_URL + id;
+            String authorization = token == null ? accessToken(READ_ONLY_SCOPE) : token;
+            DataArray metadata = read(spreadsheet
+                    + "?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
+                    authorization).getArray("sheets");
+            Map<String, SpreadsheetReports.Tab> tabs = new HashMap<>();
+            for (DataObject sheet : metadata.stream(DataArray::getObject).toList()) {
+                DataObject properties = sheet.getObject("properties");
+                properties.optObject("gridProperties").ifPresent(grid ->
+                        tabs.put(properties.getString("title"), new SpreadsheetReports.Tab(properties.getInt("sheetId", 0),
+                                grid.getInt("rowCount"), grid.getInt("columnCount"))));
+            }
+            String ranges = SpreadsheetReports.ranges(tabs).stream().map(range -> "ranges=" + encode(range))
+                    .collect(Collectors.joining("&"));
+            if (entries < 0) {
+                entries = 0;
+                if (tabs.get(SpreadsheetLayout.JOURNAL_NAME).rows() > 3) {
+                    String ledgerIds = encode("'" + SpreadsheetLayout.JOURNAL_NAME + "'!A4:A");
+                    DataArray ids = read(spreadsheet + "/values/" + ledgerIds, authorization).optArray("values")
+                            .orElseGet(DataArray::empty);
+                    entries = (int) ids.stream(DataArray::getArray)
+                            .filter(row -> !row.isEmpty() && !row.getString(0, "").isEmpty()).count();
+                }
+            }
+            int rowCapacity = SpreadsheetReports.rowCapacity(entries);
+            DataArray existing = read(spreadsheet + "/values:batchGet?valueRenderOption=FORMULA&" + ranges,
+                    authorization).getArray("valueRanges");
+            DataArray requests = SpreadsheetReports.requests(tabs, existing, rowCapacity);
+            if (!requests.isEmpty()) {
+                String writer = token == null ? accessToken(WRITE_SCOPE) : token;
+                if (batchUpdate(spreadsheet, writer, requests) != 200) {
+                    throw new IOException("帳票の書き込みには Bot の編集権限が必要です。");
+                }
+            }
+            String anchors = SpreadsheetReports.anchors().stream().map(range -> "ranges=" + encode(range))
+                    .collect(Collectors.joining("&"));
+            DataObject calculated = read(spreadsheet + "?fields="
+                    + encode("sheets(properties(title),data(rowData(values(effectiveValue(errorValue)))))")
+                    + "&" + anchors, authorization);
+            SpreadsheetReports.checkErrors(calculated.getArray("sheets"));
+            reportsReady = id;
+            reportCapacity = rowCapacity;
+        } catch (SpreadsheetReports.Conflict conflict) {
+            throw new JournalStore.ReportConflict(conflict.getMessage());
+        } finally {
+            reportLock.unlock();
         }
     }
 
@@ -121,7 +201,7 @@ public final class GoogleSheets {
         return readMaster(id, accessToken(READ_ONLY_SCOPE));
     }
 
-    private List<MasterAccount> readMaster(String id, String token) throws IOException, InterruptedException {
+    List<MasterAccount> readMaster(String id, String token) throws IOException, InterruptedException {
         HttpResponse<String> response = get(SHEETS_URL + id + "/values/" + masterRange("A1:E")
                 + "?valueRenderOption=UNFORMATTED_VALUE", token);
         if (response.statusCode() != 200) {
@@ -198,7 +278,7 @@ public final class GoogleSheets {
         }
     }
 
-    private static String accessToken(String scope) throws IOException {
+    static String accessToken(String scope) throws IOException {
         return access(scope).token();
     }
 
@@ -216,7 +296,7 @@ public final class GoogleSheets {
         }
     }
 
-    private DataObject read(String url, String token) throws IOException, InterruptedException {
+    DataObject read(String url, String token) throws IOException, InterruptedException {
         HttpResponse<String> response = get(url, token);
         if (response.statusCode() != 200) {
             throw new SheetsFailure(requestFailure(response.statusCode()));
@@ -224,8 +304,16 @@ public final class GoogleSheets {
         return DataObject.fromJson(response.body());
     }
 
-    private HttpResponse<String> get(String url, String token) throws IOException, InterruptedException {
+    HttpResponse<String> get(String url, String token) throws IOException, InterruptedException {
         return http.send(request(url, token).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    int batchUpdate(String spreadsheet, String token, DataArray requests) throws IOException, InterruptedException {
+        DataObject payload = DataObject.empty().put("requests", requests);
+        HttpRequest write = request(spreadsheet + ":batchUpdate", token)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload.toString())).build();
+        return http.send(write, HttpResponse.BodyHandlers.discarding()).statusCode();
     }
 
     private static HttpRequest.Builder request(String url, String token) {
@@ -234,7 +322,7 @@ public final class GoogleSheets {
                 .header("Authorization", "Bearer " + token);
     }
 
-    private static String encode(String value) {
+    static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 

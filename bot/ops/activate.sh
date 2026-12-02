@@ -80,9 +80,26 @@ wait_for_ready() {
   return 1
 }
 
+show_report_status() {
+  local invocation status
+  invocation=$(systemctl show --property=InvocationID --value "$service") || return
+  [[ $invocation =~ ^[a-f0-9]{32}$ ]] || return
+  for _ in {1..15}; do
+    status=$(as_root journalctl --quiet --no-pager --output=cat "_SYSTEMD_INVOCATION_ID=$invocation" |
+      grep -Fx -e 'Linked spreadsheet reports verified.' -e 'No linked spreadsheet is configured.' +        -e 'Linked spreadsheet report preparation failed.' | tail -n 1) || true
+    if [[ -n $status ]]; then
+      printf '%s\n' "$status"
+      return
+    fi
+    sleep 2
+  done
+  echo 'Spreadsheet report status is still unconfirmed.'
+}
+
 switch_release "$release"
 if as_root systemctl restart "$service" && wait_for_ready && as_root systemctl enable "$service"; then
   echo 'KakeiBot reached Discord READY and verified global /kakei.'
+  show_report_status || true
 else
   echo 'KakeiBot readiness was not confirmed; reverting the release.' >&2
   rollback || echo 'KakeiBot rollback failed.' >&2

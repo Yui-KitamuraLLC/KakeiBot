@@ -14,6 +14,8 @@ import net.dv8tion.jda.api.utils.data.DataObject;
 final class SpreadsheetLayout {
     static final String MASTER_NAME = "科目マスタ";
     static final List<String> MASTER_HEADERS = List.of("科目ID", "科目名", "分類", "区分", "有効");
+    static final String JOURNAL_NAME = "仕訳帳";
+    static final List<String> JOURNAL_HEADERS = List.of("取引ID", "取引日", "借方科目", "貸方科目", "金額", "メモ", "入力元");
     private static final Set<GridRange> REPORT_INPUT = Set.of(
             new GridRange(0, 1, 1, 2), new GridRange(0, 1, 3, 4));
     private static final Set<GridRange> TREND_INPUT = Set.of(
@@ -25,7 +27,7 @@ final class SpreadsheetLayout {
                     Set.of(new GridRange(1, 7, 3, 4), new GridRange(8, 14, 3, 4),
                             new GridRange(15, 20, 3, 4), new GridRange(21, 28, 3, 4)),
                     "D2:D7、D9:D14、D16:D20、D22:D28"),
-            new SheetSpec("仕訳帳", 3, List.of("取引ID", "取引日", "借方科目", "貸方科目", "金額", "メモ", "入力元"),
+            new SheetSpec(JOURNAL_NAME, 3, JOURNAL_HEADERS,
                     DATE_LABELS, REPORT_INPUT, "B1 と D1"),
             new SheetSpec("貸借対照表", 3, List.of("区分", "科目", "残高", "期間増減", "", "区分", "科目", "残高"),
                     List.of(new Label("A1", "From"), new Label("C1", "To"),

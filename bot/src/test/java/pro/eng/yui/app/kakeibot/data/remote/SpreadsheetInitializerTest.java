@@ -62,6 +62,28 @@ final class SpreadsheetInitializerTest {
         assertTrue(SpreadsheetInitializer.requests(layout, "bot@example.invalid").isEmpty());
     }
 
+    @Test
+    void addsReadOnlyInstructionsWithBothScriptFilesAndFindsAnExistingTab() throws Exception {
+        DataObject spreadsheet = DataObject.fromJson("""
+                {"sheets":[{"properties":{"sheetId":1,"title":"入力画面"}}]}
+                """);
+        int sheetId = SpreadsheetInstructions.availableSheetId(spreadsheet);
+        assertEquals(2, sheetId);
+        DataArray batch = SpreadsheetInstructions.requests(sheetId, "bot@example.invalid");
+        assertEquals("手順", batch.getObject(0).getObject("addSheet").getObject("properties").getString("title"));
+        DataArray rows = batch.getObject(1).getObject("updateCells").getArray("rows");
+        assertEquals("Code.gs", value(rows, 9, 1).getString("stringValue"));
+        assertTrue(value(rows, 9, 2).getString("stringValue").contains("function kkbotRegister_"));
+        assertEquals("openid", DataObject.fromJson(value(rows, 10, 2).getString("stringValue"))
+                .getArray("oauthScopes").getString(0));
+        assertTrue(batch.getObject(2).getObject("addProtectedRange").getObject("protectedRange")
+                .getArray("unprotectedRanges").isEmpty());
+        spreadsheet.getArray("sheets").add(DataObject.fromJson("""
+                {"properties":{"sheetId":2,"title":"手順"}}
+                """));
+        assertEquals(-1, SpreadsheetInstructions.availableSheetId(spreadsheet));
+    }
+
     private static DataObject value(DataArray rows, int row, int column) {
         return rows.getObject(row - 1).getArray("values").getObject(column - 1).getObject("userEnteredValue");
     }

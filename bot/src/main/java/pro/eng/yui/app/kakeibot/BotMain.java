@@ -17,7 +17,9 @@ import pro.eng.yui.app.kakeibot.discord.GlobalCommandRegistration;
 import pro.eng.yui.app.kakeibot.discord.KakeiCommands;
 import pro.eng.yui.app.kakeibot.discord.KakeiInteractions;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
+import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
+import pro.eng.yui.app.kakeibot.http.JournalApi;
 
 public final class BotMain {
     private BotMain() {
@@ -70,12 +72,19 @@ public final class BotMain {
             GlobalCommandRegistration.register(applicationId, token);
             Path stateDirectory = Path.of(System.getenv().getOrDefault("STATE_DIRECTORY", ".kakeibot"));
             SpreadsheetConfig spreadsheet = new SpreadsheetConfig(stateDirectory);
-            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers, spreadsheet, new GoogleSheets()));
+            GoogleSheets sheets = new GoogleSheets();
+            JournalStore journal = new JournalStore(sheets);
+            JournalApi journalApi = JournalApi.startFromEnvironment(spreadsheet, journal);
+            if (journalApi != null) {
+                Runtime.getRuntime().addShutdownHook(new Thread(journalApi::close, "kakeibot-api-shutdown"));
+            }
+            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers, spreadsheet, sheets, journal));
             String version = BotMain.class.getPackage().getImplementationVersion();
             if (version != null) {
                 bot.getPresence().setActivity(Activity.customStatus("v" + version));
             }
             System.out.println("BOT_READY kakeibot");
+            Thread.startVirtualThread(() -> prepareSavedSpreadsheet(spreadsheet, sheets));
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             startupFailed(bot, "Startup interrupted.");
@@ -83,6 +92,35 @@ public final class BotMain {
             startupFailed(bot, failure.getMessage());
         } catch (RuntimeException failure) {
             startupFailed(bot, failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void prepareSavedSpreadsheet(SpreadsheetConfig spreadsheet, GoogleSheets sheets) {
+        try {
+            String id = spreadsheet.currentId();
+            if (id.isEmpty()) {
+                System.out.println("No linked spreadsheet is configured.");
+                return;
+            }
+            sheets.prepareReports(id);
+            System.out.println("Linked spreadsheet reports verified.");
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException failure) {
+            System.out.println("Linked spreadsheet report preparation failed.");
+            return;
+        }
+        try {
+            // The sheet-entry instructions remain optional even if the service account cannot add a tab.
+            // Resolve the ID again so this does not use a previously selected book after a configuration change.
+            String id = spreadsheet.currentId();
+            if (!id.isEmpty()) {
+                sheets.addInstructions(id);
+            }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException failure) {
+            System.out.println("Optional Apps Script instructions could not be added.");
         }
     }
 

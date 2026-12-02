@@ -1,12 +1,15 @@
 package pro.eng.yui.app.kakeibot.discord;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
@@ -28,9 +31,12 @@ import net.dv8tion.jda.api.interactions.commands.Command;
 import net.dv8tion.jda.api.modals.Modal;
 
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
+import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
+import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
@@ -46,23 +52,31 @@ public final class KakeiInteractions extends ListenerAdapter {
     private final Set<String> allowedUsers;
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets googleSheets;
+    private final JournalStore journal;
     private final SpreadsheetLink spreadsheetLink;
     private String cachedMasterId;
     private Instant masterExpiresAt = Instant.EPOCH;
     private CompletableFuture<List<MasterAccount>> master;
 
     public KakeiInteractions(String administratorId, Set<String> allowedUsers,
-                             SpreadsheetConfig spreadsheet, GoogleSheets googleSheets) {
+                             SpreadsheetConfig spreadsheet, GoogleSheets googleSheets, JournalStore journal) {
         this.administratorId = administratorId;
         this.allowedUsers = allowedUsers;
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
+        this.journal = journal;
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
     }
 
     @Override
     public void onSlashCommandInteraction(SlashCommandInteractionEvent event) {
         if (!KakeiCommands.NAME.equals(event.getName())) {
+            return;
+        }
+        String command = event.getSubcommandName();
+        if (command != null && event.getSubcommandGroup() == null && Set.of("out", "in", "move").contains(command)
+                && mayUse(event.getUser().getId())) {
+            registerTransaction(event, JournalSubmission.Type.valueOf(command.toUpperCase(Locale.ROOT)));
             return;
         }
         if ("config".equals(event.getSubcommandName()) && administratorId.equals(event.getUser().getId())) {
@@ -92,6 +106,73 @@ public final class KakeiInteractions extends ListenerAdapter {
             }
         }
         event.reply(response(event)).queue();
+    }
+
+    private void registerTransaction(SlashCommandInteractionEvent event, JournalSubmission.Type type) {
+        JournalSubmission request;
+        try {
+            String date = optionalText(event, "date");
+            request = new JournalSubmission(discordOperationId(event.getId()), type,
+                    date.isEmpty() ? null : parseDate(date), event.getOption("amount", 0L, OptionMapping::getAsLong),
+                    optionalText(event, "category"), optionalText(event, "from"), optionalText(event, "to"), "",
+                    optionalText(event, "memo"));
+        } catch (DateTimeParseException failure) {
+            event.reply("日付は YYYY-MM-DD 形式で指定してください。").queue();
+            return;
+        } catch (IllegalArgumentException failure) {
+            event.reply(failure.getMessage()).queue();
+            return;
+        }
+        String userId = event.getUser().getId();
+        event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
+            String response = registerTransaction(userId, request);
+            hook.editOriginal(response).setAllowedMentions(List.of()).queue();
+        }));
+    }
+
+    private String registerTransaction(String userId, JournalSubmission request) {
+        try {
+            String id = spreadsheet.currentId();
+            if (id.isEmpty()) {
+                return "先にスプレッドシートの連携先を設定してください。";
+            }
+            JournalEntry entry;
+            try {
+                entry = journal.register(id, userId, request, "Discord");
+            } catch (JournalStore.ReportConflict conflict) {
+                return conflict.getMessage();
+            } catch (IOException failure) {
+                entry = journal.register(id, userId, request, "Discord");
+            }
+            return registrationMessage(entry);
+        } catch (IllegalArgumentException failure) {
+            return failure.getMessage();
+        } catch (JournalStore.OperationConflict failure) {
+            return "同じ Discord の操作ですでに別の仕訳が登録されています。";
+        } catch (JournalStore.ReportConflict failure) {
+            return failure.getMessage();
+        } catch (IOException | RuntimeException failure) {
+            return "登録結果を確認できませんでした。連携先の仕訳帳と Bot の編集権限を確認してください。";
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return "記帳処理が中断されました。もう一度送る前に仕訳帳を確認してください。";
+        }
+    }
+
+    static UUID discordOperationId(String interactionId) {
+        return UUID.nameUUIDFromBytes(("kakeibot:discord:" + interactionId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    static String registrationMessage(JournalEntry entry) {
+        return "記帳しました **" + entry.id() + "**\n"
+                + "取引日 " + entry.date() + " / 金額 "
+                + NumberFormat.getIntegerInstance(Locale.JAPAN).format(entry.amount()) + " 円\n"
+                + "借方 " + entry.debit() + " / 貸方 " + entry.credit()
+                + (entry.memo().isEmpty() ? "" : "\nメモ " + entry.memo());
+    }
+
+    private static String optionalText(SlashCommandInteractionEvent event, String name) {
+        return event.getOption(name, "", option -> option.getAsString().strip());
     }
 
     @Override
@@ -234,7 +315,7 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         String userId = event.getUser().getId();
-        if (!administratorId.equals(userId) && !allowedUsers.contains(userId)) {
+        if (!mayUse(userId)) {
             event.replyChoices(List.of()).queue();
             return;
         }
@@ -300,7 +381,7 @@ public final class KakeiInteractions extends ListenerAdapter {
 
     private String response(SlashCommandInteractionEvent event) {
         String userId = event.getUser().getId();
-        if (!administratorId.equals(userId) && !allowedUsers.contains(userId)) {
+        if (!mayUse(userId)) {
             return "家計ぼっとの利用が許可されていません。";
         }
         String command = event.getSubcommandName();
@@ -316,6 +397,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             return error;
         }
         return "家計ぼっとは起動中です。この操作の処理は準備中です。";
+    }
+
+    private boolean mayUse(String id) {
+        return administratorId.equals(id) || allowedUsers.contains(id);
     }
 
     private static String validateDates(OptionMapping date, OptionMapping period) {

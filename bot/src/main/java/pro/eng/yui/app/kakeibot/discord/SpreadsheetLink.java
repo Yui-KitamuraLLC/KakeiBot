@@ -5,6 +5,9 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets.LinkCheck;
@@ -12,21 +15,30 @@ import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets.LinkCheck;
 final class SpreadsheetLink {
     private static final String SAVED = "スプレッドシートの構成を確認し、連携先を保存しました。";
     private static final String EXPIRED = "この選択肢は無効です。スプレッドシート設定を開き直してください。";
+    private static final Logger LOGGER = LoggerFactory.getLogger(SpreadsheetLink.class);
 
     private final SpreadsheetConfig config;
     private final Check check;
     private final Initialize initialize;
+    private final AddInstructions addInstructions;
     private final ReentrantLock lock = new ReentrantLock();
     private Pending pending;
 
     SpreadsheetLink(SpreadsheetConfig config, GoogleSheets sheets) {
-        this(config, sheets::checkLayout, sheets::initializeLayout);
+        this(config, sheets::checkLayout, sheets::initializeLayout, id -> {
+            try {
+                sheets.prepareReports(id);
+            } finally {
+                sheets.addInstructions(id);
+            }
+        });
     }
 
-    SpreadsheetLink(SpreadsheetConfig config, Check check, Initialize initialize) {
+    SpreadsheetLink(SpreadsheetConfig config, Check check, Initialize initialize, AddInstructions addInstructions) {
         this.config = config;
         this.check = check;
         this.initialize = initialize;
+        this.addInstructions = addInstructions;
     }
 
     Response select(String id) {
@@ -35,7 +47,7 @@ final class SpreadsheetLink {
             pending = null;
             LinkCheck result = check.apply(id);
             if (result.message() == null) {
-                config.save(id);
+                saveLink(id);
                 return new Response(SAVED, null);
             }
             if (!result.canInitialize()) {
@@ -73,7 +85,7 @@ final class SpreadsheetLink {
             if (failure != null) {
                 return failure;
             }
-            config.save(choice.id());
+            saveLink(choice.id());
             return "必要なシートの構成を確認し、連携先を保存しました。";
         } catch (IOException failure) {
             return "スプレッドシート設定を読み込みまたは保存できませんでした。";
@@ -82,6 +94,17 @@ final class SpreadsheetLink {
             return "スプレッドシートの初期化が中断されました。";
         } finally {
             lock.unlock();
+        }
+    }
+
+    private void saveLink(String id) throws IOException {
+        config.save(id);
+        try {
+            addInstructions.apply(id);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException failure) {
+            LOGGER.warn("Spreadsheet report or setup instructions could not be prepared.");
         }
     }
 
@@ -97,5 +120,10 @@ final class SpreadsheetLink {
     @FunctionalInterface
     interface Initialize {
         String apply(String id) throws InterruptedException;
+    }
+
+    @FunctionalInterface
+    interface AddInstructions {
+        void apply(String id) throws IOException, InterruptedException;
     }
 }

@@ -24,7 +24,7 @@ final class SpreadsheetLinkTest {
     void offersNoInitializationForUnreadableSpreadsheet() throws IOException {
         SpreadsheetConfig config = existingLink();
         SpreadsheetLink flow = new SpreadsheetLink(config, id -> new LinkCheck("権限エラー", false),
-                id -> fail("Must not start initialization"));
+                id -> fail("Must not start initialization"), id -> fail("Must not add instructions"));
         SpreadsheetLink.Response response = flow.select("new");
         assertNull(response.setupToken());
         assertEquals("権限エラー", response.message());
@@ -35,7 +35,7 @@ final class SpreadsheetLinkTest {
     void cancelsWithoutWritingAndRejectsTheReplayedButton() throws IOException {
         SpreadsheetConfig config = existingLink();
         SpreadsheetLink flow = new SpreadsheetLink(config, id -> new LinkCheck("タブ不足", true),
-                id -> fail("Cancellation or replay must not write"));
+                id -> fail("Cancellation or replay must not write"), id -> fail("Must not add instructions"));
         String token = flow.select("new").setupToken();
         assertNotNull(token);
         assertTrue(flow.choose(token, false).contains("キャンセル"));
@@ -47,14 +47,17 @@ final class SpreadsheetLinkTest {
     void keepsSavedLinkOnFailureAndSavesItAfterSuccessfulInitialization() throws IOException {
         SpreadsheetConfig config = existingLink();
         AtomicInteger attempts = new AtomicInteger();
+        AtomicInteger instructions = new AtomicInteger();
         SpreadsheetLink flow = new SpreadsheetLink(config, id -> new LinkCheck("タブ不足", true), id -> {
             assertEquals("new", id);
             return attempts.getAndIncrement() == 0 ? "再照合に失敗" : null;
-        });
+        }, id -> instructions.incrementAndGet());
         assertEquals("再照合に失敗", flow.choose(flow.select("new").setupToken(), true));
         assertEquals("old", config.currentId());
+        assertEquals(0, instructions.get());
         assertTrue(flow.choose(flow.select("new").setupToken(), true).contains("保存しました"));
         assertEquals("new", config.currentId());
+        assertEquals(1, instructions.get());
     }
 
     @Test
@@ -62,11 +65,28 @@ final class SpreadsheetLinkTest {
         SpreadsheetConfig config = existingLink();
         SpreadsheetLink flow = new SpreadsheetLink(config,
                 id -> id.equals("valid") ? new LinkCheck(null, false) : new LinkCheck("タブ不足", true),
-                id -> fail("An earlier confirmation cannot replace a newer selection"));
+                id -> fail("An earlier confirmation cannot replace a newer selection"), id -> {});
         String token = flow.select("new").setupToken();
         assertNull(flow.select("valid").setupToken());
         assertTrue(flow.choose(token, true).contains("無効"));
         assertEquals("valid", config.currentId());
+    }
+
+    @Test
+    void attemptsOptionalInstructionsWithoutPromptAndKeepsTheLinkWhenTheyFail() throws IOException {
+        SpreadsheetConfig config = existingLink();
+        AtomicInteger attempts = new AtomicInteger();
+        SpreadsheetLink flow = new SpreadsheetLink(config, id -> new LinkCheck(null, false),
+                id -> fail("The instructions tab must not prompt for initialization"), id -> {
+                    assertEquals("new", id);
+                    attempts.incrementAndGet();
+                    throw new IOException("Service account is a viewer");
+                });
+        var response = flow.select("new");
+        assertNull(response.setupToken());
+        assertTrue(response.message().contains("保存しました"));
+        assertEquals("new", config.currentId());
+        assertEquals(1, attempts.get());
     }
 
     private SpreadsheetConfig existingLink() throws IOException {
