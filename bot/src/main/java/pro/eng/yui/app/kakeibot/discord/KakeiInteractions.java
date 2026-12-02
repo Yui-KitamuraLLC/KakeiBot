@@ -50,7 +50,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         if ("config".equals(event.getSubcommandName()) && administratorId.equals(event.getUser().getId())) {
             OptionMapping section = event.getOption("section");
             if (section == null) {
-                event.reply("設定項目を選んでください。").setEphemeral(true)
+                event.reply("設定項目を選んでください。")
                         .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート")))
                         .queue();
                 return;
@@ -60,7 +60,7 @@ public final class KakeiInteractions extends ListenerAdapter {
                 return;
             }
         }
-        event.reply(response(event)).setEphemeral(true).queue();
+        event.reply(response(event)).queue();
     }
 
     @Override
@@ -69,7 +69,7 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
-            event.reply(ADMIN_ONLY).setEphemeral(true).queue();
+            event.reply(ADMIN_ONLY).queue();
             return;
         }
         openSpreadsheet(event);
@@ -80,7 +80,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         try {
             currentId = spreadsheet.currentId();
         } catch (IOException failure) {
-            interaction.reply("保存済みのスプレッドシート設定を読み込めませんでした。").setEphemeral(true).queue();
+            interaction.reply("保存済みのスプレッドシート設定を読み込めませんでした。").queue();
             return;
         }
         TextInput.Builder input = TextInput.create(SPREADSHEET_INPUT, TextInputStyle.SHORT)
@@ -101,7 +101,7 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
-            event.reply(ADMIN_ONLY).setEphemeral(true).queue();
+            event.reply(ADMIN_ONLY).queue();
             return;
         }
         String id;
@@ -109,11 +109,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             var input = event.getValue(SPREADSHEET_INPUT);
             id = SpreadsheetId.parse(input == null ? "" : input.getAsString());
         } catch (IllegalArgumentException failure) {
-            event.reply("Google スプレッドシートの共有 URL または ID を入力してください。")
-                    .setEphemeral(true).queue();
+            event.reply("Google スプレッドシートの共有 URL または ID を入力してください。").queue();
             return;
         }
-        event.deferReply(true).queue(hook -> Thread.startVirtualThread(
+        event.deferReply(false).queue(hook -> Thread.startVirtualThread(
                 () -> hook.editOriginal(connectSpreadsheet(id)).queue()));
     }
 

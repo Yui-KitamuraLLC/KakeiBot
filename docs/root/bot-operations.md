@@ -22,7 +22,7 @@ java -jar target/kakeibot.jar
 
 `--print-commands` で認証情報を使わずに [コマンド定義](commands.md) の JSON を確認できる。Discord の登録だけを先に行う場合は `java -jar target/kakeibot.jar --register-commands` を実行する。このモードに必要なのは Application ID と Bot トークン。グローバルの `/kakei` だけを作成または更新し、API で登録結果を取得する。クライアントへの反映は Discord から別途確認する。
 
-通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの連携設定と各コマンドの結果は操作した本人にだけ表示する。仕訳・予定の保存と帳票は後続の実装で接続する。
+通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの設定結果や各コマンドの応答は、操作したチャンネルに表示する。仕訳・予定の保存と帳票は後続の実装で接続する。
 
 ## Google スプレッドシート連携
 
