@@ -5,7 +5,7 @@
 ## GitHub 操作と帰属
 
 - 対象リポジトリは `Yui-KitamuraLLC/KakeiBot`。push や投稿の前に、接続先と対象ブランチ、Issue、PR などを確認する。
-- Codex による GitHub 操作には、原則として `Yui-KitamuraLLC` 所有の GitHub App `YuiKitamuraLLCWithCodex` の `KakeiBot` 用インストールアクセストークンを使う。App の書き込み権限は `KakeiBot` の Contents に限る。必要な権限や bot 認証が使えない場合は、ユーザー本人の認証へ切り替えず、制約を報告する。
+- Codex による GitHub 操作には、原則として `Yui-KitamuraLLC` 所有の GitHub App `YuiKitamuraLLCWithCodex` の `KakeiBot` 用インストールアクセストークンを使う。App の書き込み権限は `KakeiBot` の Contents、Issues、Workflows、Actions に限る。必要な権限や bot 認証が使えない場合は、ユーザー本人の認証へ切り替えず、制約を報告する。
 - 投稿後は実際の投稿者が `yuikitamurallcwithcodex[bot]` であることと、投稿先・内容を確認する。push 後は対象ブランチとコミットを確認して報告する。
 - GitHub 上の操作主体と、Git コミットの Author / Committer は別に扱う。既存の著作者情報を維持し、帰属表記だけを理由に Git の `user.name` / `user.email` や既存履歴、過去の投稿を書き換えない。`Co-authored-by: codex <codex@openai.com>` や `Assisted by Codex` などの追記は不要。
 - App の秘密鍵やトークンなどの認証情報はリポジトリ外で管理し、コミット、文書、投稿、ログに含めない。

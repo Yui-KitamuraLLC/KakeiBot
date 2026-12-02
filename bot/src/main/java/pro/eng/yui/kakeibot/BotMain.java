@@ -1,0 +1,125 @@
+package pro.eng.yui.kakeibot;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.JDABuilder;
+
+public final class BotMain {
+    private BotMain() {
+    }
+
+    public static void main(String[] args) {
+        if (args.length == 1 && args[0].equals("--print-commands")) {
+            String json = KakeiCommands.definition().toData().toPrettyString();
+            System.out.writeBytes((json + System.lineSeparator()).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        boolean registerOnly = args.length == 1 && args[0].equals("--register-commands");
+        if (args.length != 0 && !registerOnly) {
+            System.err.println("Usage: java -jar kakeibot.jar [--print-commands | --register-commands]");
+            System.exit(2);
+        }
+
+        String applicationId;
+        String token;
+        String administratorId = null;
+        Set<String> allowedUsers = Set.of();
+        try {
+            applicationId = snowflake(required("KAKEIBOT_DISCORD_APPLICATION_ID"), "KAKEIBOT_DISCORD_APPLICATION_ID");
+            token = required("KAKEIBOT_DISCORD_TOKEN");
+            if (!registerOnly) {
+                administratorId = snowflake(required("KAKEIBOT_ADMIN_USER_ID"), "KAKEIBOT_ADMIN_USER_ID");
+                allowedUsers = allowedUsers();
+            }
+        } catch (IllegalArgumentException failure) {
+            System.err.println(failure.getMessage());
+            System.exit(1);
+            return;
+        }
+
+        JDA bot = null;
+        try {
+            if (registerOnly) {
+                GlobalCommandRegistration.register(applicationId, token);
+                return;
+            }
+            bot = JDABuilder.createLight(token, List.of())
+                    .setEnableShutdownHook(false)
+                    .build();
+            JDA runningBot = bot;
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> stop(runningBot), "kakeibot-shutdown"));
+            bot.awaitReady();
+            if (!bot.getSelfUser().getId().equals(applicationId)) {
+                throw new IOException("The connected bot does not match KAKEIBOT_DISCORD_APPLICATION_ID.");
+            }
+            GlobalCommandRegistration.register(applicationId, token);
+            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers));
+            System.out.println("BOT_READY kakeibot");
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            startupFailed(bot, "Startup interrupted.");
+        } catch (IOException failure) {
+            startupFailed(bot, failure.getMessage());
+        } catch (RuntimeException failure) {
+            startupFailed(bot, failure.getClass().getSimpleName());
+        }
+    }
+
+    private static Set<String> allowedUsers() {
+        String ids = System.getenv("KAKEIBOT_ALLOWED_USER_IDS");
+        if (ids == null || ids.isBlank()) {
+            return Set.of();
+        }
+        return Arrays.stream(ids.split(",", -1))
+                .map(String::strip)
+                .map(id -> snowflake(id, "KAKEIBOT_ALLOWED_USER_IDS"))
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static String required(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " is required.");
+        }
+        return value.strip();
+    }
+
+    private static String snowflake(String value, String name) {
+        try {
+            if (value.matches("[1-9][0-9]{0,19}")) {
+                Long.parseUnsignedLong(value);
+                return value;
+            }
+        } catch (NumberFormatException failure) {
+            // The error below identifies the setting without including its value.
+        }
+        throw new IllegalArgumentException(name + " must contain valid Discord IDs.");
+    }
+
+    private static void startupFailed(JDA bot, String reason) {
+        System.err.println("KakeiBot startup failed. " + reason);
+        if (bot != null) {
+            bot.shutdownNow();
+        }
+        System.exit(1);
+    }
+
+    private static void stop(JDA bot) {
+        bot.shutdown();
+        try {
+            if (!bot.awaitShutdown(Duration.ofSeconds(8))) {
+                bot.shutdownNow();
+            }
+        } catch (InterruptedException failure) {
+            bot.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+}

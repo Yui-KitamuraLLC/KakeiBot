@@ -1,0 +1,92 @@
+package pro.eng.yui.kakeibot;
+
+import net.dv8tion.jda.api.interactions.DiscordLocale;
+import net.dv8tion.jda.api.interactions.commands.OptionType;
+import net.dv8tion.jda.api.interactions.commands.build.Commands;
+import net.dv8tion.jda.api.interactions.commands.build.OptionData;
+import net.dv8tion.jda.api.interactions.commands.build.SlashCommandData;
+import net.dv8tion.jda.api.interactions.commands.build.SubcommandData;
+import net.dv8tion.jda.api.interactions.commands.build.SubcommandGroupData;
+
+final class KakeiCommands {
+    static final String NAME = "kakei";
+
+    private KakeiCommands() {
+    }
+
+    static SlashCommandData definition() {
+        return Commands.slash(NAME, "家計ぼっとの取引・予定・設定")
+                .addSubcommands(
+                        new SubcommandData("out", "支出を登録する").addOptions(
+                                amount(true), text("category", "費目", true), text("from", "支払元", true),
+                                date(false, "取引日"), memo()),
+                        new SubcommandData("in", "収入を登録する").addOptions(
+                                amount(true), text("category", "収入科目", true), text("to", "入金先", true),
+                                date(false, "取引日"), memo()),
+                        new SubcommandData("move", "振替を登録する").addOptions(
+                                amount(true), text("from", "振替元", true), text("to", "振替先", true),
+                                date(false, "取引日"), memo()),
+                        new SubcommandData("view", "指定期間の支出を確認する").addOptions(period(true)),
+                        new SubcommandData("fix", "取引を取り消すか訂正する").addOptions(
+                                text("id", "取引ID", true)),
+                        new SubcommandData("config", "家計簿の設定を開く").addOptions(
+                                text("section", "設定項目", false)
+                                        .addChoice("利用者", "users")
+                                        .addChoice("口座", "accounts")
+                                        .addChoice("科目", "categories")
+                                        .addChoice("開始残高", "opening")
+                                        .addChoice("期限通知", "alerts")))
+                .addSubcommandGroups(plan());
+    }
+
+    private static SubcommandGroupData plan() {
+        return new SubcommandGroupData("plan", "入金予定と支払予定を管理する").addSubcommands(
+                new SubcommandData("add", "予定を登録する").addOptions(
+                        planType(), date(true, "振込予定日または支払期限"),
+                        text("category", "収入科目（入金予定）", false), amount(false), memo(),
+                        text("title", "支払内容（支払予定）", false)),
+                new SubcommandData("list", "予定を表示する").addOptions(
+                        planType(), period(false), text("category", "収入科目（入金予定）", false),
+                        text("state", "支払状態（支払予定）", false)
+                                .addChoice("未払い", "unpaid")
+                                .addChoice("支払済み", "paid")
+                                .addChoice("すべて", "all")),
+                new SubcommandData("edit", "予定を編集する").addOptions(planType(), planId()),
+                new SubcommandData("status", "支払状態を変更する").addOptions(
+                        text("type", "予定の種別", true).addChoice("支払予定", "out"), planId(),
+                        new OptionData(OptionType.BOOLEAN, "paid", "支払済みかどうか", true)),
+                new SubcommandData("remove", "予定を削除する").addOptions(planType(), planId()));
+    }
+
+    private static OptionData text(String name, String description, boolean required) {
+        return new OptionData(OptionType.STRING, name, description, required);
+    }
+
+    private static OptionData amount(boolean required) {
+        String description = required ? "金額（円）" : "予定金額（円、入金予定）";
+        return new OptionData(OptionType.INTEGER, "amount", description, required).setMinValue(1);
+    }
+
+    private static OptionData date(boolean required, String label) {
+        return text("date", label + "（YYYY-MM-DD）", required);
+    }
+
+    private static OptionData period(boolean required) {
+        return text("period", "期間（YYYY-MM-DD〜YYYY-MM-DD）", required)
+                .setNameLocalization(DiscordLocale.JAPANESE, "期間");
+    }
+
+    private static OptionData memo() {
+        return text("memo", "メモ", false);
+    }
+
+    private static OptionData planType() {
+        return text("type", "予定の種別", true)
+                .addChoice("入金予定", "in")
+                .addChoice("支払予定", "out");
+    }
+
+    private static OptionData planId() {
+        return text("id", "予定ID", true);
+    }
+}

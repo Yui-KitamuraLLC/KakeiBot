@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=${1:?missing mode}
+release_id=${2:?missing release ID}
+[[ $mode == deploy || $mode == register-commands ]]
+[[ $release_id =~ ^[a-f0-9]{40}-[0-9]+-[0-9]+$ ]]
+
+as_root() {
+  if [[ $(id -u) -eq 0 ]]; then
+    "$@"
+  else
+    printf '%s\n' "${VPS_SUDO_PASSWORD-}" | sudo -S -p '' -- "$@"
+  fi
+}
+
+root=/opt/kakeibot
+release="$root/releases/$release_id"
+service=kakeibot.service
+cd "$release"
+sha256sum --check SHA256SUMS
+test "$(cat REVISION)" = "${release_id%%-*}"
+chmod 0755 "$release"
+chmod 0644 kakeibot.jar
+as_root test -s /etc/kakeibot.env
+test -x /usr/bin/java
+
+if [[ $mode == register-commands ]]; then
+  as_root systemd-run --quiet --wait --collect --pipe \
+    --unit="kakeibot-register-$release_id" \
+    --property=User=kakeibot \
+    --property=Group=kakeibot \
+    --property=EnvironmentFile=/etc/kakeibot.env \
+    /usr/bin/java -jar "$release/kakeibot.jar" --register-commands
+  exit
+fi
+
+as_root install -o root -g root -m 0644 kakeibot.service /etc/systemd/system/kakeibot.service
+as_root systemctl daemon-reload
+
+switch_release() {
+  as_root ln -sfnT "$1" "$root/current.next" &&
+    as_root mv -Tf "$root/current.next" "$root/current"
+}
+
+previous=$(readlink -f "$root/current" || true)
+rollback() {
+  if [[ $previous == "$root/releases/"* && -f "$previous/kakeibot.jar" ]]; then
+    switch_release "$previous" && as_root systemctl restart "$service"
+  else
+    as_root systemctl stop "$service" && as_root rm -f "$root/current"
+  fi
+}
+
+wait_for_ready() {
+  local invocation current
+  invocation=$(systemctl show --property=InvocationID --value "$service") || return 1
+  [[ $invocation =~ ^[a-f0-9]{32}$ ]] || return 1
+  for _ in {1..45}; do
+    current=$(systemctl show --property=InvocationID --value "$service") || return 1
+    [[ $current == "$invocation" ]] && systemctl is-active --quiet "$service" || return 1
+    if as_root journalctl --quiet --no-pager --output=cat "_SYSTEMD_INVOCATION_ID=$invocation" \
+      | grep -Fx 'BOT_READY kakeibot' >/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+switch_release "$release"
+if as_root systemctl restart "$service" && wait_for_ready && as_root systemctl enable "$service"; then
+  echo 'KakeiBot reached Discord READY and verified global /kakei.'
+else
+  echo 'KakeiBot readiness was not confirmed; reverting the release.' >&2
+  rollback || echo 'KakeiBot rollback failed.' >&2
+  exit 1
+fi

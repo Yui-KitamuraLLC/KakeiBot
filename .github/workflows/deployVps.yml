@@ -1,0 +1,142 @@
+name: Build and deploy KakeiBot to VPS
+
+on:
+  push:
+    branches: [main]
+    paths: ['bot/**', '.github/workflows/deployVps.yml']
+  pull_request:
+    branches: [main]
+    paths: ['bot/**', '.github/workflows/deployVps.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Global command registration only, or service deployment
+        type: choice
+        options: [register-commands, deploy]
+        default: register-commands
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: bot/pom.xml
+      - name: Build Java and check the command definition
+        working-directory: bot
+        run: |
+          sh ./mvnw --batch-mode --no-transfer-progress verify
+          java -jar target/kakeibot.jar --print-commands > target/commands.json
+          python3 -c 'import json; d = json.load(open("target/commands.json")); assert d["name"] == "kakei"; assert sum(len(o["options"]) if o["type"] == 2 else 1 for o in d["options"]) == 11'
+          bash -n ops/activate.sh
+      - name: Stage VPS release
+        run: |
+          mkdir -p dist
+          cp bot/target/kakeibot.jar bot/ops/kakeibot.service bot/ops/activate.sh dist/
+          printf '%s\n' "$GITHUB_SHA" > dist/REVISION
+          (cd dist && sha256sum kakeibot.jar kakeibot.service activate.sh REVISION > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kakeibot-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: kakeibot-sakura-vps
+      cancel-in-progress: false
+    env:
+      RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      MODE: ${{ inputs.mode }}
+    steps:
+      - name: Verify required VPS settings
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USERNAME: ${{ secrets.VPS_USERNAME }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+          VPS_HOST_FINGERPRINT: ${{ secrets.VPS_HOST_FINGERPRINT }}
+        run: |
+          for setting in VPS_HOST VPS_USERNAME VPS_PASSWORD VPS_HOST_FINGERPRINT; do
+            test -n "${!setting}" || { echo "::error::Missing secret: $setting"; exit 1; }
+          done
+          [[ "$VPS_HOST_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kakeibot-${{ github.sha }}
+          path: dist/
+      - name: Verify the built artifact
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          test "$(cat dist/REVISION)" = "$GITHUB_SHA"
+      - name: Prepare KakeiBot directories and service account
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          VPS_SUDO_PASSWORD: ${{ secrets.VPS_SUDO_PASSWORD || secrets.VPS_PASSWORD }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ vars.VPS_PORT || '22' }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          envs: RELEASE_ID,VPS_SUDO_PASSWORD
+          script: |
+            set -eu
+            as_root() {
+              if [ "$(id -u)" -eq 0 ]; then
+                "$@"
+              else
+                printf '%s\n' "${VPS_SUDO_PASSWORD-}" | sudo -S -p '' -- "$@"
+              fi
+            }
+            as_root test -s /etc/kakeibot.env
+            as_root chown root:root /etc/kakeibot.env
+            as_root chmod 0600 /etc/kakeibot.env
+            if ! getent passwd kakeibot >/dev/null; then
+              as_root useradd --system --user-group --no-create-home \
+                --home-dir /opt/kakeibot --shell /usr/sbin/nologin kakeibot
+            fi
+            as_root install -d -o root -g root -m 0755 /opt/kakeibot
+            as_root install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /opt/kakeibot/releases
+      - name: Upload staged files over pinned SSH
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ vars.VPS_PORT || '22' }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          source: dist/kakeibot.jar,dist/kakeibot.service,dist/activate.sh,dist/REVISION,dist/SHA256SUMS
+          target: /opt/kakeibot/releases/${{ env.RELEASE_ID }}
+          strip_components: 1
+      - name: Register global commands or activate the service
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          VPS_SUDO_PASSWORD: ${{ secrets.VPS_SUDO_PASSWORD || secrets.VPS_PASSWORD }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USERNAME }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          port: ${{ vars.VPS_PORT || '22' }}
+          fingerprint: ${{ secrets.VPS_HOST_FINGERPRINT }}
+          envs: RELEASE_ID,MODE,VPS_SUDO_PASSWORD
+          command_timeout: 4m
+          script: |
+            set -eu
+            cd "/opt/kakeibot/releases/$RELEASE_ID"
+            sha256sum --check SHA256SUMS
+            bash activate.sh "$MODE" "$RELEASE_ID"

@@ -1,0 +1,26 @@
+[Unit]
+Description=KakeiBot Discord Bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=kakeibot
+Group=kakeibot
+EnvironmentFile=/etc/kakeibot.env
+WorkingDirectory=/opt/kakeibot
+ExecStart=/usr/bin/java -jar /opt/kakeibot/current/kakeibot.jar
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=20
+StandardOutput=journal
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
