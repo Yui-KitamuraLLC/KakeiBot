@@ -22,7 +22,13 @@ java -jar target/kakeibot.jar
 
 `--print-commands` で認証情報を使わずに [コマンド定義](commands.md) の JSON を確認できる。Discord の登録だけを先に行う場合は `java -jar target/kakeibot.jar --register-commands` を実行する。このモードに必要なのは Application ID と Bot トークン。グローバルの `/kakei` だけを作成または更新し、API で登録結果を取得する。クライアントへの反映は Discord から別途確認する。
 
-通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの設定結果や各コマンドの応答は、操作したチャンネルに表示する。仕訳・予定の保存と帳票は後続の実装で接続する。
+通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの設定結果や各コマンドの応答は、操作したチャンネルに表示する。
+
+## 支払・入金予定と期限通知
+
+予定、期限通知の設定、通知済みの記録は、ローカルでは起動ディレクトリの `.kakeibot/plans.json`、VPS では systemd の `/var/lib/kakeibot/plans.json` に保存する。Bot インスタンス内で共通の予定と通知設定を使う。別のホストに移行するときは状態ディレクトリも引き継ぐ。
+
+期限通知の初期設定は無効。サーバー内で `/kakei config section:alerts` を開き、Bot が投稿できるテキストチャンネルと、そのチャンネルを閲覧できる利用許可済みユーザーを指定する。通常はおよそ 1 分ごとに通知条件を確認する。投稿に失敗した予定は次回以降に再試行する。[予定と期限通知の操作](commands.md#支払入金の予定)
 
 ## Google スプレッドシート連携
 

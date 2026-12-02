@@ -32,6 +32,7 @@ import net.dv8tion.jda.api.modals.Modal;
 
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
+import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
@@ -54,18 +55,23 @@ public final class KakeiInteractions extends ListenerAdapter {
     private final GoogleSheets googleSheets;
     private final JournalStore journal;
     private final SpreadsheetLink spreadsheetLink;
+    private final PlanInteractions plans;
+    private final PlanAlertConfig planAlertConfig;
     private String cachedMasterId;
     private Instant masterExpiresAt = Instant.EPOCH;
     private CompletableFuture<List<MasterAccount>> master;
 
     public KakeiInteractions(String administratorId, Set<String> allowedUsers,
-                             SpreadsheetConfig spreadsheet, GoogleSheets googleSheets, JournalStore journal) {
+                             SpreadsheetConfig spreadsheet, GoogleSheets googleSheets, JournalStore journal,
+                             PlanStore planStore) {
         this.administratorId = administratorId;
         this.allowedUsers = allowedUsers;
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
         this.journal = journal;
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
+        this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
+        this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);
     }
 
     @Override
@@ -74,6 +80,18 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         String command = event.getSubcommandName();
+        if ("plan".equals(event.getSubcommandGroup()) && mayUse(event.getUser().getId())) {
+            String error = validateDates(event.getOption("date"), event.getOption("period"));
+            if (error == null) {
+                error = validatePlan(event);
+            }
+            if (error == null) {
+                plans.command(event);
+            } else {
+                event.reply(error).queue();
+            }
+            return;
+        }
         if (command != null && event.getSubcommandGroup() == null && Set.of("out", "in", "move").contains(command)
                 && mayUse(event.getUser().getId())) {
             registerTransaction(event, JournalSubmission.Type.valueOf(command.toUpperCase(Locale.ROOT)));
@@ -85,7 +103,8 @@ public final class KakeiInteractions extends ListenerAdapter {
                 event.reply("設定項目を選んでください。")
                         .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート"),
                                 Button.secondary(ADD_ACCOUNT, "口座を追加"),
-                                Button.secondary(ADD_CATEGORY, "科目を追加")))
+                                Button.secondary(ADD_CATEGORY, "科目を追加"),
+                                Button.secondary(PlanAlertConfig.OPEN, "期限通知")))
                         .queue();
                 return;
             }
@@ -96,6 +115,10 @@ public final class KakeiInteractions extends ListenerAdapter {
                 }
                 case "categories" -> {
                     openMasterForm(event, false);
+                    return;
+                }
+                case "alerts" -> {
+                    planAlertConfig.open(event);
                     return;
                 }
                 default -> {}
@@ -183,9 +206,17 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
+        if (action.startsWith(PlanInteractions.REMOVE) || action.startsWith(PlanInteractions.CANCEL)) {
+            if (mayUse(event.getUser().getId())) {
+                plans.remove(event);
+            } else {
+                event.reply("家計ぼっとの利用が許可されていません。").setEphemeral(true).queue();
+            }
+            return;
+        }
         boolean start = action.startsWith(START_SPREADSHEET);
         boolean cancel = action.startsWith(CANCEL_SPREADSHEET);
-        if (!start && !cancel && !Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
+        if (!start && !cancel && !Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY, PlanAlertConfig.OPEN).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
@@ -203,6 +234,8 @@ public final class KakeiInteractions extends ListenerAdapter {
             }));
         } else if (OPEN_SPREADSHEET.equals(action)) {
             openSpreadsheet(event);
+        } else if (PlanAlertConfig.OPEN.equals(action)) {
+            planAlertConfig.open(event);
         } else {
             openMasterForm(event, ADD_ACCOUNT.equals(action));
         }
@@ -241,11 +274,23 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onModalInteraction(ModalInteractionEvent event) {
         String action = event.getModalId();
-        if (!Set.of(SAVE_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY).contains(action)) {
+        if (action.startsWith(PlanInteractions.EDIT)) {
+            if (mayUse(event.getUser().getId())) {
+                plans.edit(event);
+            } else {
+                event.reply("家計ぼっとの利用が許可されていません。").setEphemeral(true).queue();
+            }
+            return;
+        }
+        if (!Set.of(SAVE_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY, PlanAlertConfig.SAVE).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
             event.reply(ADMIN_ONLY).queue();
+            return;
+        }
+        if (PlanAlertConfig.SAVE.equals(action)) {
+            planAlertConfig.save(event);
             return;
         }
         if (!SAVE_SPREADSHEET.equals(action)) {
@@ -395,16 +440,13 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
 
         String error = validateDates(event.getOption("date"), event.getOption("period"));
-        if (error == null && "plan".equals(event.getSubcommandGroup())) {
-            error = validatePlan(event);
-        }
         if (error != null) {
             return error;
         }
         return "家計ぼっとは起動中です。この操作の処理は準備中です。";
     }
 
-    private boolean mayUse(String id) {
+    public boolean mayUse(String id) {
         return administratorId.equals(id) || allowedUsers.contains(id);
     }
 
@@ -433,7 +475,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         return null;
     }
 
-    private static LocalDate parseDate(String value) {
+    static LocalDate parseDate(String value) {
         String date = value.strip();
         if (!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
             throw new DateTimeParseException("Invalid date format", date, 0);

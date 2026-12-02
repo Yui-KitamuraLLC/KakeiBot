@@ -45,8 +45,9 @@ public final class KakeiCommands {
         return new SubcommandGroupData("plan", "入金予定と支払予定を管理する").addSubcommands(
                 new SubcommandData("add", "予定を登録する").addOptions(
                         planType(), date(true, "振込予定日または支払期限"),
-                        masterOption("category", "収入科目（入金予定）", false), amount(false), memo(),
-                        text("title", "支払内容（支払予定）", false)),
+                        masterOption("category", "収入科目（入金予定）", false), amount(false), memo().setMaxLength(500),
+                        text("title", "支払内容（支払予定）", false).setMaxLength(120),
+                        new OptionData(OptionType.BOOLEAN, "static", "土日でも入力日を使う", false)),
                 new SubcommandData("list", "予定を表示する").addOptions(
                         planType(), period(false), masterOption("category", "収入科目（入金予定）", false),
                         text("state", "支払状態（支払予定）", false)
