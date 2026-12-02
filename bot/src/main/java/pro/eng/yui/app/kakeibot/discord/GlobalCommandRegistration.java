@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
@@ -31,21 +32,28 @@ public final class GlobalCommandRegistration {
             }
 
             DataObject readback = send(client, request(commands + "/" + id, token).GET().build());
+            DataArray registeredOptions = readback.getArray("options");
             Set<String> expectedOperations = operations(definition.getArray("options"), "");
             if (!readback.getString("application_id").equals(applicationId)
                     || !readback.getString("name").equals(KakeiCommands.NAME)
-                    || !operations(readback.getArray("options"), "").equals(expectedOperations)) {
+                    || !operations(registeredOptions, "").equals(expectedOperations)) {
                 throw new IOException("Discord global command readback is different from the command definition.");
             }
+            if (!hasSpreadsheetChoice(registeredOptions)) {
+                throw new IOException("Discord global /kakei config is missing the spreadsheet section.");
+            }
             System.out.printf("Discord global /kakei verified (%d operations).%n", expectedOperations.size());
+            System.out.println("Discord global /kakei config spreadsheet section verified.");
         }
     }
 
     private static HttpRequest.Builder request(String url, String token) {
+        String version = Objects.requireNonNullElse(
+                GlobalCommandRegistration.class.getPackage().getImplementationVersion(), "development");
         return HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(20))
                 .header("Authorization", "Bot " + token)
-                .header("User-Agent", "DiscordBot (https://github.com/Yui-KitamuraLLC/KakeiBot, 0.1.0)");
+                .header("User-Agent", "DiscordBot (https://github.com/Yui-KitamuraLLC/KakeiBot, " + version + ")");
     }
 
     private static DataObject send(HttpClient client, HttpRequest request) throws IOException, InterruptedException {
@@ -69,5 +77,16 @@ public final class GlobalCommandRegistration {
             }
         }
         return paths;
+    }
+
+    private static boolean hasSpreadsheetChoice(DataArray options) {
+        return options.stream(DataArray::getObject)
+                .filter(option -> option.getString("name").equals("config"))
+                .flatMap(option -> option.optArray("options").stream())
+                .flatMap(arguments -> arguments.stream(DataArray::getObject))
+                .filter(argument -> argument.getString("name").equals("section"))
+                .flatMap(argument -> argument.optArray("choices").stream())
+                .flatMap(choices -> choices.stream(DataArray::getObject))
+                .anyMatch(choice -> choice.getString("value").equals(KakeiCommands.SPREADSHEET_SECTION));
     }
 }
