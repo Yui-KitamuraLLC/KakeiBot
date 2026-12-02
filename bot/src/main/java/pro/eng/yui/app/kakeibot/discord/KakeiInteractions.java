@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
@@ -48,6 +49,7 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
+import pro.eng.yui.app.kakeibot.domain.model.Plan;
 
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
@@ -112,7 +114,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             if (error == null) {
                 error = validatePlan(event);
             }
-            if (error == null) {
+            if (error == null && "add".equals(command)) {
+                Plan.Type type = "in".equals(event.getOption("type").getAsString()) ? Plan.Type.IN : Plan.Type.OUT;
+                openPlanAdd(event, type);
+            } else if (error == null) {
                 plans.command(event);
             } else {
                 event.reply(error).queue();
@@ -224,6 +229,17 @@ public final class KakeiInteractions extends ListenerAdapter {
     }
 
     private <T extends IModalCallback & IReplyCallback> void openTransaction(T event, Type type, String receiptMessage) {
+        openRegistrationForm(event, true, TransactionForm.openId(type, receiptMessage),
+                (book, accounts) -> TransactionForm.create(type, book, receiptMessage, accounts));
+    }
+
+    private <T extends IModalCallback & IReplyCallback> void openPlanAdd(T event, Plan.Type type) {
+        openRegistrationForm(event, type == Plan.Type.IN, PlanInteractions.OPEN_ADD_IN,
+                (book, accounts) -> PlanInteractions.addForm(type, book, accounts));
+    }
+
+    private <T extends IModalCallback & IReplyCallback> void openRegistrationForm(
+            T event, boolean needsMaster, String buttonId, BiFunction<String, List<MasterAccount>, Modal> createForm) {
         String book;
         try {
             book = spreadsheet.currentId();
@@ -235,20 +251,21 @@ public final class KakeiInteractions extends ListenerAdapter {
             event.reply("先にスプレッドシートの連携先を設定してください。").setEphemeral(true).queue();
             return;
         }
-        var form = masterAccounts(book).thenApply(accounts -> TransactionForm.create(type, book, receiptMessage, accounts));
+        var accounts = needsMaster ? masterAccounts(book) : CompletableFuture.completedFuture(List.<MasterAccount>of());
+        var form = accounts.thenApply(master -> createForm.apply(book, master));
         form.copy().completeOnTimeout(null, INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .whenComplete((modal, failure) -> {
                     if (failure != null) {
-                        event.reply(transactionFormError(failure)).setEphemeral(true).queue();
+                        event.reply(registrationFormError(failure)).setEphemeral(true).queue();
                     } else if (modal != null) {
                         event.replyModal(modal).queue();
                     } else {
                         event.deferReply(true).queue(hook -> form.whenComplete((ready, loadFailure) -> {
                             if (loadFailure != null) {
-                                hook.editOriginal(transactionFormError(loadFailure)).queue();
+                                hook.editOriginal(registrationFormError(loadFailure)).queue();
                             } else {
-                                var button = Button.primary(TransactionForm.openId(type, receiptMessage), "登録フォームを開く");
-                                hook.editOriginal("科目と口座を読み込みました。")
+                                var button = Button.primary(buttonId, "登録フォームを開く");
+                                hook.editOriginal("入力候補を読み込みました。")
                                         .setComponents(ActionRow.of(button)).queue();
                             }
                         }));
@@ -256,7 +273,7 @@ public final class KakeiInteractions extends ListenerAdapter {
                 });
     }
 
-    private static String transactionFormError(Throwable failure) {
+    private static String registrationFormError(Throwable failure) {
         Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
         return cause instanceof IllegalArgumentException ? cause.getMessage() : "登録フォームを開けませんでした。";
     }
@@ -398,6 +415,14 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
+        if (PlanInteractions.OPEN_ADD_IN.equals(action)) {
+            if (mayUse(event.getUser().getId())) {
+                openPlanAdd(event, Plan.Type.IN);
+            } else {
+                event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+            }
+            return;
+        }
         Type transaction = TransactionForm.actionType(action);
         String receiptMessage = TransactionForm.receiptMessage(action);
         if (transaction != null && action.equals(TransactionForm.openId(transaction, receiptMessage))) {
@@ -535,6 +560,14 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onModalInteraction(ModalInteractionEvent event) {
         String action = event.getModalId();
+        if (action.startsWith(PlanInteractions.ADD)) {
+            if (mayUse(event.getUser().getId())) {
+                plans.add(event);
+            } else {
+                event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+            }
+            return;
+        }
         Type transaction = TransactionForm.actionType(action);
         if (transaction != null) {
             submitTransaction(event, transaction);
@@ -782,16 +815,6 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         boolean incoming = direction.equals("in");
         boolean category = event.getOption("category") != null;
-        if ("add".equals(event.getSubcommandName())) {
-            boolean title = event.getOption("title") != null;
-            boolean amount = event.getOption("amount") != null;
-            if (incoming && (!category || !amount || title)) {
-                return "入金予定には収入科目と予定金額を指定してください。支払内容は支払予定の項目です。";
-            }
-            if (!incoming && (!title || category || amount || event.getOption("memo") != null)) {
-                return "支払予定には支払内容を指定してください。収入科目・予定金額・メモは入金予定の項目です。";
-            }
-        }
         if ("list".equals(event.getSubcommandName())
                 && (incoming ? event.getOption("state") != null : category)) {
             return "収入科目は入金予定、支払状態は支払予定の絞り込みに使えます。";

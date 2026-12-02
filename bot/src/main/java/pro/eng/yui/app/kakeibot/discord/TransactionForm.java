@@ -94,7 +94,7 @@ final class TransactionForm {
                 .build();
     }
 
-    private static Label accountField(List<MasterAccount> master, String id, String label, Predicate<Kind> allowed) {
+    static Label accountField(List<MasterAccount> master, String id, String label, Predicate<Kind> allowed) {
         var choices = master.stream().filter(account -> account.enabled() && allowed.test(account.kind())).toList();
         if (choices.isEmpty()) {
             throw new IllegalArgumentException("選択できる" + label + "がありません。科目マスタを確認してください。");
@@ -124,7 +124,7 @@ final class TransactionForm {
         return TextInput.create(id, style).setRequired(required).setMaxLength(limit).build();
     }
 
-    private static String value(ModalInteractionEvent event, String id) {
+    static String value(ModalInteractionEvent event, String id) {
         var value = event.getValue(id);
         if (value == null) {
             return "";
