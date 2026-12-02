@@ -47,14 +47,7 @@ public final class KakeiCommands {
 
     private static SubcommandGroupData plan() {
         return new SubcommandGroupData("plan", "入金予定と支払予定を管理する").addSubcommands(
-                new SubcommandData("add", "予定を登録する").addOptions(
-                        planType().setAutoComplete(true),
-                        text("date", "YYYY-MM-DD、毎月N日、月末、偶数月N日、奇数月N日、毎年M月N日、毎年M月末", true),
-                        masterOption("category", "収入科目（入金予定）", false),
-                        new OptionData(OptionType.INTEGER, "amount", "予定金額（円、入金予定）", false).setMinValue(1),
-                        memo().setMaxLength(500),
-                        text("title", "支払内容（支払予定）", false).setMaxLength(120),
-                        new OptionData(OptionType.BOOLEAN, "static", "土日でも入力日を使う", false)),
+                new SubcommandData("add", "予定の登録フォームを開く").addOptions(planType().addChoices(PLAN_TYPES)),
                 new SubcommandData("list", "予定を表示する").addOptions(
                         planType().setAutoComplete(true), period(false), masterOption("category", "収入科目（入金予定）", false),
                         text("state", "支払状態（支払予定）", false)
@@ -84,10 +77,6 @@ public final class KakeiCommands {
     private static OptionData period(boolean required) {
         return text("period", "期間（YYYY-MM-DD〜YYYY-MM-DD）", required)
                 .setNameLocalization(DiscordLocale.JAPANESE, "期間");
-    }
-
-    private static OptionData memo() {
-        return text("memo", "メモ", false);
     }
 
     private static OptionData planType() {

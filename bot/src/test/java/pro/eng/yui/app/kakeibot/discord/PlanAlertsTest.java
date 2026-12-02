@@ -15,10 +15,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import net.dv8tion.jda.api.components.selections.SelectOption;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore.AlertSettings;
+import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Details;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Type;
@@ -27,6 +29,42 @@ import pro.eng.yui.app.kakeibot.domain.model.PlanDate;
 class PlanAlertsTest {
     @TempDir
     Path directory;
+
+    @Test
+    void planAddOnlyAsksForTheTypeBeforeOpeningTheMatchingForm() {
+        var options = KakeiCommands.definition().getSubcommandGroups().getFirst().getSubcommands().stream()
+                .filter(command -> command.getName().equals("add")).findFirst().orElseThrow().getOptions();
+        assertEquals(1, options.size());
+        assertEquals("type", options.getFirst().getName());
+        assertTrue(options.getFirst().isRequired());
+        assertEquals(List.of("in", "out"), options.getFirst().getChoices().stream()
+                .map(choice -> choice.getAsString()).toList());
+
+        var income = PlanInteractions.addForm(Type.IN, "book", MasterAccount.PRESETS);
+        var payment = PlanInteractions.addForm(Type.OUT, "book", List.of());
+        assertEquals(5, income.getComponents().size());
+        assertEquals(4, payment.getComponents().size());
+        assertEquals("static", income.getComponents().get(1).asLabel().getChild().asCheckbox().getCustomId());
+        assertEquals("static", payment.getComponents().get(1).asLabel().getChild().asCheckbox().getCustomId());
+        assertEquals(List.of("SALARY", "PENSION", "BENEFITS"),
+                income.getComponents().get(2).asLabel().getChild().asStringSelectMenu().getOptions()
+                        .stream().map(SelectOption::getValue).toList());
+        assertEquals("title", payment.getComponents().get(2).asLabel().getChild().asTextInput().getCustomId());
+        var paymentAmount = payment.getComponents().get(3).asLabel().getChild().asTextInput();
+        assertEquals("amount", paymentAmount.getCustomId());
+        assertFalse(paymentAmount.isRequired());
+        assertTrue(income.getComponents().get(3).asLabel().getChild().asTextInput().isRequired());
+        assertFalse(income.getId().equals(PlanInteractions.addForm(Type.IN, "other", MasterAccount.PRESETS).getId()));
+    }
+
+    @Test
+    void paymentSummaryShowsAmountWhenSet() {
+        var payment = new Plan("P-1", Type.OUT, new Details("2026-12-04", false, "電気代", "", "", 40_448, ""));
+        var withoutAmount = plan("P-2", Type.OUT, "2026-12-04", false);
+
+        assertEquals("P-1 ｜ 2026-12-04 ｜ 未払い ｜ 電気代 ｜ 40,448 円", PlanInteractions.describe(payment, payment.day()));
+        assertEquals("P-2 ｜ 2026-12-04 ｜ 未払い ｜ 電気代", PlanInteractions.describe(withoutAmount, withoutAmount.day()));
+    }
 
     @Test
     void weekendAdjustmentDependsOnPlanTypeAndCanBeDisabled() {

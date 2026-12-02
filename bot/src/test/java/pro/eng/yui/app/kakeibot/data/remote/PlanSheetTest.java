@@ -16,7 +16,7 @@ class PlanSheetTest {
         var single = new Plan("P-1", Plan.Type.IN,
                 new Plan.Details("2026-12-19", false, "", "SALARY", "給料", 250_000, "=メモ"));
         var recurring = new Plan("P-2", Plan.Type.OUT,
-                new Plan.Details("偶数月15日", true, "保険", "", "", 0, ""), "2026-01-01")
+                new Plan.Details("偶数月15日", true, "保険", "", "", 40_448, ""), "2026-01-01")
                 .setPaid(LocalDate.parse("2026-02-15"), true)
                 .markAlerted(LocalDate.parse("2026-04-15"));
         var annual = new Plan("P-3", Plan.Type.OUT,

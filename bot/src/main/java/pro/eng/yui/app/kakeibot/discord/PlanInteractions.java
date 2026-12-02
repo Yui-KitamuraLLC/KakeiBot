@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -40,6 +41,8 @@ import pro.eng.yui.app.kakeibot.domain.model.Plan.Type;
 import pro.eng.yui.app.kakeibot.domain.model.PlanDate;
 
 final class PlanInteractions {
+    static final String ADD = "plan:add:";
+    static final String OPEN_ADD_IN = "plan:open-add:in";
     static final String EDIT = "plan:edit:";
     static final String OPEN_EDIT = "plan:open-edit:";
     static final String REMOVE = "plan:remove:";
@@ -62,17 +65,6 @@ final class PlanInteractions {
         Type type = "in".equals(option(event, "type")) ? Type.IN : Type.OUT;
         String id = option(event, "id");
         switch (event.getSubcommandName()) {
-            case "add" -> defer(event, () -> {
-                String spreadsheetId = spreadsheet.currentId();
-                Details details = details(spreadsheetId, type, option(event, "date"),
-                        event.getOption("static", false, OptionMapping::getAsBoolean),
-                        option(event, "title"), option(event, "category"),
-                        Long.toString(event.getOption("amount", 0L, OptionMapping::getAsLong)), option(event, "memo"), null);
-                LocalDate today = today();
-                String startsOn = PlanDate.parse(details.date()).once() == null ? today.toString() : "";
-                Plan plan = store.add(spreadsheetId, new Plan("P-" + event.getId(), type, details, startsOn));
-                return "予定を登録しました。\n" + describe(plan, plan.nextDay(today));
-            });
             case "list" -> event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> list(event, type, hook)));
             case "status" -> defer(event, () -> {
                 boolean paid = event.getOption("paid", false, OptionMapping::getAsBoolean);
@@ -164,17 +156,43 @@ final class PlanInteractions {
                 .map(day -> new Occurrence(plan, day));
     }
 
+    static Modal addForm(Type type, String spreadsheetId, List<MasterAccount> accounts) {
+        Label category = null;
+        if (type == Type.IN) {
+            if (accounts.isEmpty()) {
+                throw new IllegalArgumentException("科目マスタを読み込めませんでした。連携先を確認してください。");
+            }
+            category = TransactionForm.accountField(accounts, "category", "収入科目",
+                    kind -> kind == MasterAccount.Kind.INCOME);
+        }
+        var defaults = new Details("", false, "", "", "", 0, "");
+        return form(addId(type, spreadsheetId), type == Type.IN ? "入金予定を登録" : "支払予定を登録",
+                type, defaults, category);
+    }
+
+    private static String addId(Type type, String spreadsheetId) {
+        return ADD + type + ":" + UUID.nameUUIDFromBytes(spreadsheetId.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static Modal editForm(Plan plan) {
         Details details = plan.details();
-        var modal = Modal.create(EDIT + key(plan), plan.type() == Type.IN ? "入金予定を編集" : "支払予定を編集")
-                .addComponents(input("date", "日付指定（例 YYYY-MM-DD、毎月25日、月末、毎年4月15日、毎年2月末）",
-                                details.date(), 12, true, TextInputStyle.SHORT),
+        Label category = plan.type() == Type.IN
+                ? input("category", "収入科目の名前またはID", details.category(), 100, true, TextInputStyle.SHORT) : null;
+        return form(EDIT + key(plan), plan.type() == Type.IN ? "入金予定を編集" : "支払予定を編集",
+                plan.type(), details, category);
+    }
+
+    private static Modal form(String id, String title, Type type, Details details, Label category) {
+        var modal = Modal.create(id, title)
+                .addComponents(input("date", "予定日", details.date(), 12, true, TextInputStyle.SHORT)
+                                .withDescription("例 YYYY-MM-DD、毎月25日、月末、偶数月15日、毎年4月15日、毎年2月末"),
                         Label.of("土日でも入力日を使う", Checkbox.of("static", details.fixedDate())));
-        if (plan.type() == Type.OUT) {
-            modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT));
+        Label amount = input("amount", "予定金額（円）", details.amount() == 0 ? "" : Long.toString(details.amount()),
+                15, type == Type.IN, TextInputStyle.SHORT);
+        if (type == Type.OUT) {
+            modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT), amount);
         } else {
-            modal.addComponents(input("category", "収入科目の名前またはID", details.category(), 100, true, TextInputStyle.SHORT),
-                    input("amount", "予定金額（円）", Long.toString(details.amount()), 15, true, TextInputStyle.SHORT),
+            modal.addComponents(category, amount,
                     input("memo", "メモ", details.memo(), 500, false, TextInputStyle.PARAGRAPH));
         }
         return modal.build();
@@ -188,6 +206,22 @@ final class PlanInteractions {
         return Label.of(label, field.build());
     }
 
+    void add(ModalInteractionEvent event) {
+        String modalId = event.getModalId();
+        Type type = modalId.startsWith(ADD + Type.IN + ":") ? Type.IN : Type.OUT;
+        defer(event, () -> {
+            String spreadsheetId = spreadsheet.currentId();
+            if (!modalId.equals(addId(type, spreadsheetId))) {
+                return "連携先が変わりました。登録フォームを開き直してください。";
+            }
+            Details details = submittedDetails(event, spreadsheetId, type, null);
+            LocalDate today = today();
+            String startsOn = PlanDate.parse(details.date()).once() == null ? today.toString() : "";
+            Plan plan = store.add(spreadsheetId, new Plan("P-" + event.getId(), type, details, startsOn));
+            return "予定を登録しました。\n" + describe(plan, plan.nextDay(today));
+        });
+    }
+
     void edit(ModalInteractionEvent event) {
         String[] key = event.getModalId().substring(EDIT.length()).split(":", -1);
         Type type = Type.valueOf(key[0]);
@@ -197,14 +231,19 @@ final class PlanInteractions {
             if (current == null || current.type() != type) {
                 return NOT_FOUND;
             }
-            var fixed = event.getValue("static");
-            Details details = details(snapshot.spreadsheetId(), type, field(event, "date"), fixed != null && fixed.getAsBoolean(),
-                    field(event, "title"), field(event, "category"), field(event, "amount"), field(event, "memo"),
-                    current.details());
+            Details details = submittedDetails(event, snapshot.spreadsheetId(), type, current.details());
             LocalDate today = today();
             Plan plan = store.update(snapshot.spreadsheetId(), key[1], type, key[2], old -> old.edit(details, today));
             return "予定を更新しました。\n" + describe(plan, plan.nextDay(today));
         });
+    }
+
+    private Details submittedDetails(ModalInteractionEvent event, String spreadsheetId, Type type, Details previous)
+            throws IOException, InterruptedException {
+        var fixed = event.getValue("static");
+        return details(spreadsheetId, type, TransactionForm.value(event, "date"), fixed != null && fixed.getAsBoolean(),
+                TransactionForm.value(event, "title"), TransactionForm.value(event, "category"),
+                TransactionForm.value(event, "amount"), TransactionForm.value(event, "memo"), previous);
     }
 
     void remove(ButtonInteractionEvent event) {
@@ -227,15 +266,18 @@ final class PlanInteractions {
     private Details details(String spreadsheetId, Type type, String date, boolean fixedDate, String title, String category, String amount,
                             String memo, Details previous) throws IOException, InterruptedException {
         PlanDate.parse(date);
+        long yen = 0;
+        if (type == Type.IN || !amount.isEmpty()) {
+            yen = amount.matches("[0-9]{1,15}") ? Long.parseLong(amount) : 0;
+            if (yen < 1 || yen > JournalSubmission.MAX_AMOUNT) {
+                throw new IllegalArgumentException("予定金額は1円以上の整数を入力してください。");
+            }
+        }
         if (type == Type.OUT) {
             if (title.isEmpty() || title.length() > 120 || title.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("支払内容を120文字以内で入力してください。");
             }
-            return new Details(date, fixedDate, title, "", "", 0, "");
-        }
-        long yen = amount.matches("[0-9]{1,15}") ? Long.parseLong(amount) : 0;
-        if (yen < 1 || yen > JournalSubmission.MAX_AMOUNT) {
-            throw new IllegalArgumentException("予定金額は1円以上の整数を入力してください。");
+            return new Details(date, fixedDate, title, "", "", yen, "");
         }
         if (memo.length() > 500) {
             throw new IllegalArgumentException("メモを500文字以内で入力してください。");
@@ -265,11 +307,12 @@ final class PlanInteractions {
         String summary = plan.id() + " ｜ " + effectiveDate
                 + (plan.recurring() ? "（" + details.date() + "）"
                         : effectiveDate.equals(details.date()) ? "" : "（入力日 " + details.date() + "）") + " ｜ ";
+        String amount = " ｜ " + NumberFormat.getIntegerInstance(Locale.JAPAN).format(details.amount()) + " 円";
         if (plan.type() == Type.OUT) {
-            return summary + (plan.paidOn(date) ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title());
+            return summary + (plan.paidOn(date) ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title())
+                    + (details.amount() == 0 ? "" : amount);
         }
-        return summary + MarkdownSanitizer.escape(details.categoryName()) + " ｜ "
-                + NumberFormat.getIntegerInstance(Locale.JAPAN).format(details.amount()) + " 円"
+        return summary + MarkdownSanitizer.escape(details.categoryName()) + amount
                 + (details.memo().isEmpty() ? "" : "\nメモ " + MarkdownSanitizer.escape(details.memo()));
     }
 
@@ -287,11 +330,6 @@ final class PlanInteractions {
 
     private static String option(SlashCommandInteractionEvent event, String name) {
         return event.getOption(name, "", value -> value.getAsString().strip());
-    }
-
-    private static String field(ModalInteractionEvent event, String name) {
-        var value = event.getValue(name);
-        return value == null ? "" : value.getAsString().strip();
     }
 
     private static void defer(IReplyCallback event, Operation action) {
