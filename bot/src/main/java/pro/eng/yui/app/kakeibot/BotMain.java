@@ -1,7 +1,8 @@
-package pro.eng.yui.kakeibot;
+package pro.eng.yui.app.kakeibot;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -10,6 +11,12 @@ import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
+
+import pro.eng.yui.app.kakeibot.discord.GlobalCommandRegistration;
+import pro.eng.yui.app.kakeibot.discord.KakeiCommands;
+import pro.eng.yui.app.kakeibot.discord.KakeiInteractions;
+import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
+import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 
 public final class BotMain {
     private BotMain() {
@@ -60,7 +67,9 @@ public final class BotMain {
                 throw new IOException("The connected bot does not match KAKEIBOT_DISCORD_APPLICATION_ID.");
             }
             GlobalCommandRegistration.register(applicationId, token);
-            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers));
+            Path stateDirectory = Path.of(System.getenv().getOrDefault("STATE_DIRECTORY", ".kakeibot"));
+            SpreadsheetConfig spreadsheet = new SpreadsheetConfig(stateDirectory);
+            bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers, spreadsheet, new GoogleSheets()));
             System.out.println("BOT_READY kakeibot");
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();

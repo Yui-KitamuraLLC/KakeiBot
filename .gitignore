@@ -29,3 +29,4 @@ target/
 *.iml
 .env
 .env.*
+.kakeibot/

@@ -2,7 +2,7 @@
 
 ## IntelliJ IDEA とローカル起動
 
-IntelliJ IDEA の **Open** で [`bot/pom.xml`](../../bot/pom.xml) を選び、プロジェクト SDK と Maven Runner に JDK 21 を指定する。起動クラスは `pro.eng.yui.kakeibot.BotMain`。IDEA の実行構成に以下の環境変数を設定する。認証情報を含む構成は個人のローカル設定に保存する。
+IntelliJ IDEA の **Open** で [`bot/pom.xml`](../../bot/pom.xml) を選び、プロジェクト SDK と Maven Runner に JDK 21 を指定する。起動クラスは `pro.eng.yui.app.kakeibot.BotMain`。IDEA の実行構成に以下の環境変数を設定する。認証情報を含む構成は個人のローカル設定に保存する。
 
 | 環境変数 | 用途 |
 |---|---|
@@ -10,6 +10,7 @@ IntelliJ IDEA の **Open** で [`bot/pom.xml`](../../bot/pom.xml) を選び、�
 | `KAKEIBOT_DISCORD_TOKEN` | 同じ Discord アプリの Bot トークン。 |
 | `KAKEIBOT_ADMIN_USER_ID` | `/kakei config` を利用できる管理者の Discord ユーザー ID。 |
 | `KAKEIBOT_ALLOWED_USER_IDS` | 管理者以外の許可ユーザー ID のカンマ区切り。省略時は管理者のみ。 |
+| `KAKEIBOT_GOOGLE_CREDENTIALS_FILE` | Google サービスアカウントの JSON キーへの絶対パス。スプレッドシート連携を使う場合に設定する。 |
 
 Windows ではリポジトリの `bot` ディレクトリで次を実行する。`JAVA_HOME` は使用する JDK 21 を指す。Linux では `sh ./mvnw verify` を使う。
 
@@ -21,7 +22,16 @@ java -jar target/kakeibot.jar
 
 `--print-commands` で認証情報を使わずに [コマンド定義](commands.md) の JSON を確認できる。Discord の登録だけを先に行う場合は `java -jar target/kakeibot.jar --register-commands` を実行する。このモードに必要なのは Application ID と Bot トークン。グローバルの `/kakei` だけを作成または更新し、API で登録結果を取得する。クライアントへの反映は Discord から別途確認する。
 
-通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。許可された利用者には本人だけに見える準備中メッセージが返る。仕訳・予定の保存、設定画面、帳票は後続の実装で接続する。
+通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの連携設定と各コマンドの結果は操作した本人にだけ表示する。仕訳・予定の保存と帳票は後続の実装で接続する。
+
+## Google スプレッドシート連携
+
+1. Google Cloud プロジェクトで [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) を有効にし、Bot 専用のサービスアカウントと JSON キーを用意する。[Google の設定手順](https://developers.google.com/workspace/guides/create-credentials#service-account)を参照。
+2. 連携先の Google スプレッドシートを、サービスアカウントのメールアドレスに「閲覧者」として共有する。ファイルの共有範囲は「制限付き」のままで利用できる。
+3. JSON キーをリポジトリ外に配置し、`KAKEIBOT_GOOGLE_CREDENTIALS_FILE` に絶対パスを設定して Bot を起動する。VPS では `/etc/kakeibot.env` に設定し、キーを `root:kakeibot` 所有・モード `0640` にしてサービスから読み取れる場所に置く。
+4. Discord の管理者アカウントで `/kakei config section:spreadsheet` を実行し、共有 URL または ID を入力する。Bot は[読み取り専用スコープ](https://developers.google.com/workspace/sheets/api/scopes)で [`spreadsheets.get`](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/get) を呼び、閲覧できた場合に ID を保存する。
+
+連携先は Bot インスタンスごとに 1 件。保存先はローカルでは起動ディレクトリの `.kakeibot/spreadsheet-id`、VPS では systemd の `/var/lib/kakeibot/spreadsheet-id`。再起動や新リリースへの切り替え後も同じ設定を使う。
 
 ## さくらVPS
 

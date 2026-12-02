@@ -1,4 +1,4 @@
-package pro.eng.yui.kakeibot;
+package pro.eng.yui.app.kakeibot.discord;
 
 import net.dv8tion.jda.api.interactions.DiscordLocale;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
@@ -8,13 +8,14 @@ import net.dv8tion.jda.api.interactions.commands.build.SlashCommandData;
 import net.dv8tion.jda.api.interactions.commands.build.SubcommandData;
 import net.dv8tion.jda.api.interactions.commands.build.SubcommandGroupData;
 
-final class KakeiCommands {
+public final class KakeiCommands {
     static final String NAME = "kakei";
+    static final String SPREADSHEET_SECTION = "spreadsheet";
 
     private KakeiCommands() {
     }
 
-    static SlashCommandData definition() {
+    public static SlashCommandData definition() {
         return Commands.slash(NAME, "家計ぼっとの取引・予定・設定")
                 .addSubcommands(
                         new SubcommandData("out", "支出を登録する").addOptions(
@@ -35,6 +36,7 @@ final class KakeiCommands {
                                         .addChoice("口座", "accounts")
                                         .addChoice("科目", "categories")
                                         .addChoice("開始残高", "opening")
+                                        .addChoice("スプレッドシート", SPREADSHEET_SECTION)
                                         .addChoice("期限通知", "alerts")))
                 .addSubcommandGroups(plan());
     }

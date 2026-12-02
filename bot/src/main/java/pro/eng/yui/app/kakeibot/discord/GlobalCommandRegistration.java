@@ -1,4 +1,4 @@
-package pro.eng.yui.kakeibot;
+package pro.eng.yui.app.kakeibot.discord;
 
 import java.io.IOException;
 import java.net.URI;
@@ -12,11 +12,11 @@ import java.util.Set;
 import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
-final class GlobalCommandRegistration {
+public final class GlobalCommandRegistration {
     private GlobalCommandRegistration() {
     }
 
-    static void register(String applicationId, String token) throws IOException, InterruptedException {
+    public static void register(String applicationId, String token) throws IOException, InterruptedException {
         DataObject definition = KakeiCommands.definition().toData();
         String commands = "https://discord.com/api/v10/applications/" + applicationId + "/commands";
         try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()) {
