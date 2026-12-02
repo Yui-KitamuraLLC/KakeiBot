@@ -29,10 +29,10 @@ public final class PlanAlerts {
     private final PlanStore store;
     private final Clock clock;
     private final Predicate<String> allowedUser;
-    private final BiConsumer<AlertSettings, Plan> send;
-    private final Map<String, LocalDate> sent = new HashMap<>();
+    private final BiConsumer<AlertSettings, Occurrence> send;
+    private final Map<Delivery, LocalDate> sent = new HashMap<>();
 
-    PlanAlerts(PlanStore store, Clock clock, Predicate<String> allowedUser, BiConsumer<AlertSettings, Plan> send) {
+    PlanAlerts(PlanStore store, Clock clock, Predicate<String> allowedUser, BiConsumer<AlertSettings, Occurrence> send) {
         this.store = store;
         this.clock = clock;
         this.allowedUser = allowedUser;
@@ -47,7 +47,8 @@ public final class PlanAlerts {
             if (channel == null || !channel.canTalk()) {
                 throw new IllegalStateException("Alert channel is unavailable.");
             }
-            channel.sendMessage("<@" + settings.userId() + "> 支払期限のお知らせ\n" + PlanInteractions.describe(plan))
+            channel.sendMessage("<@" + settings.userId() + "> 支払期限のお知らせ\n"
+                            + PlanInteractions.describe(plan.plan(), plan.date()))
                     .setAllowedMentions(List.of()).mentionUsers(settings.userId()).setSuppressEmbeds(true)
                     .timeout(20, TimeUnit.SECONDS).complete();
         });
@@ -57,50 +58,70 @@ public final class PlanAlerts {
 
     void check() {
         try {
-            for (String id : new ArrayList<>(sent.keySet())) {
-                store.markAlerted(id, sent.get(id));
-                sent.remove(id);
+            for (Delivery delivery : new ArrayList<>(sent.keySet())) {
+                store.markAlerted(delivery.spreadsheetId(), delivery.planId(), sent.get(delivery));
+                sent.remove(delivery);
             }
-            var snapshot = store.snapshot();
-            if (!snapshot.alerts().enabled() || !allowedUser.test(snapshot.alerts().userId())) {
+            var initialSettings = store.alertSettings();
+            if (!initialSettings.enabled() || !allowedUser.test(initialSettings.userId())) {
                 return;
             }
+            var snapshot = store.linkedPlans();
             for (Plan plan : snapshot.plans().values()) {
                 if (Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                if (!due(plan, snapshot.alerts())) {
+                if (dueDate(plan, initialSettings) == null) {
                     continue;
                 }
                 // Re-read before delivery so a change made while processing other plans takes effect.
-                var latest = store.snapshot();
-                var settings = latest.alerts();
+                var settings = store.alertSettings();
+                var latest = store.linkedPlans();
+                if (!snapshot.spreadsheetId().equals(latest.spreadsheetId())) {
+                    return;
+                }
                 Plan current = latest.plans().get(plan.id());
-                if (current != null && settings.enabled() && allowedUser.test(settings.userId())
-                        && due(current, settings)) {
-                    deliver(settings, current);
+                if (current != null && settings.enabled() && allowedUser.test(settings.userId())) {
+                    LocalDate date = dueDate(current, settings);
+                    if (date != null) {
+                        deliver(settings, new Delivery(latest.spreadsheetId(), current.id()), new Occurrence(current, date));
+                    }
                 }
             }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException failure) {
             LOG.warn("Could not check or save payment alerts ({}).", failure.getClass().getSimpleName());
         }
     }
 
-    private void deliver(AlertSettings settings, Plan plan) throws IOException {
+    private void deliver(AlertSettings settings, Delivery delivery, Occurrence occurrence)
+            throws IOException, InterruptedException {
         try {
-            send.accept(settings, plan);
+            send.accept(settings, occurrence);
         } catch (RuntimeException failure) {
             LOG.warn("Could not send a payment alert ({}).", failure.getClass().getSimpleName());
             return;
         }
-        sent.put(plan.id(), plan.day());
-        store.markAlerted(plan.id(), plan.day());
-        sent.remove(plan.id());
+        sent.put(delivery, occurrence.date());
+        store.markAlerted(delivery.spreadsheetId(), delivery.planId(), occurrence.date());
+        sent.remove(delivery);
     }
 
-    private boolean due(Plan plan, AlertSettings settings) {
-        return plan.type() == Plan.Type.OUT && !plan.paid() && !plan.alerted()
-                && !ZonedDateTime.now(clock.withZone(JST)).isBefore(plan.day()
-                        .minusDays(settings.daysBefore()).atTime(settings.notificationTime()).atZone(JST));
+    private LocalDate dueDate(Plan plan, AlertSettings settings) {
+        if (plan.type() != Plan.Type.OUT) {
+            return null;
+        }
+        ZonedDateTime now = ZonedDateTime.now(clock.withZone(JST));
+        LocalDate cutoff = now.toLocalDate().plusDays(settings.daysBefore());
+        if (now.toLocalTime().isBefore(settings.notificationTime())) {
+            cutoff = cutoff.minusDays(1);
+        }
+        LocalDate date = plan.latestDay(cutoff);
+        return date == null || date.isAfter(cutoff) || plan.paidOn(date) || plan.alertedOn(date) ? null : date;
     }
+
+    record Occurrence(Plan plan, LocalDate date) {}
+
+    private record Delivery(String spreadsheetId, String planId) {}
 }

@@ -21,6 +21,7 @@ import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore;
+import pro.eng.yui.app.kakeibot.data.remote.PlanSheet;
 import pro.eng.yui.app.kakeibot.http.JournalApi;
 
 public final class BotMain {
@@ -80,7 +81,7 @@ public final class BotMain {
             if (journalApi != null) {
                 Runtime.getRuntime().addShutdownHook(new Thread(journalApi::close, "kakeibot-api-shutdown"));
             }
-            PlanStore planStore = new PlanStore(stateDirectory);
+            PlanStore planStore = new PlanStore(stateDirectory, spreadsheet, new PlanSheet(sheets));
             var interactions = new KakeiInteractions(administratorId, allowedUsers, spreadsheet, sheets, journal, planStore);
             bot.addEventListener(interactions);
             var alerts = PlanAlerts.start(bot, planStore, interactions::mayUse);
