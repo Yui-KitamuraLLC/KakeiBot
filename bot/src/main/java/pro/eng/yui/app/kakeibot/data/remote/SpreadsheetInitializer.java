@@ -60,7 +60,8 @@ final class SpreadsheetInitializer {
     static void addHiddenLedger(DataArray requests, int sheetId, int rows, String editor) {
         Object[][] cells = {{SpreadsheetReports.LEDGER_MARKER}, {},
                 SpreadsheetLayout.JOURNAL_HEADERS.toArray(String[]::new)};
-        addHiddenTab(requests, sheetId, SpreadsheetReports.LEDGER_TITLE, rows, 7, cells, editor);
+        addHiddenTab(requests, sheetId, SpreadsheetReports.LEDGER_TITLE, rows, SpreadsheetLayout.JOURNAL_HEADERS.size(),
+                cells, editor);
     }
 
     static void addHiddenTab(DataArray requests, int sheetId, String title, int rows, int columns,

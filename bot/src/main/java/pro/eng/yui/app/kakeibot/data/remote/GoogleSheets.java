@@ -343,7 +343,10 @@ public final class GoogleSheets {
     }
 
     DataObject read(String url, String token) throws IOException, InterruptedException {
-        HttpResponse<String> response = get(url, token);
+        return readResponse(get(url, token));
+    }
+
+    DataObject readResponse(HttpResponse<String> response) throws IOException {
         if (response.statusCode() != 200) {
             throw new SheetsFailure(requestFailure(response.statusCode()));
         }

@@ -43,7 +43,7 @@ public final class JournalStore {
     private static final int TRANSACTION_SEQUENCE_NAMESPACE = 1 << 28;
     private static final int OPENING_SEQUENCE_NAMESPACE = 1 << 29;
     private static final int MAX_ATTEMPTS = 8;
-    private static final String ROWS = GoogleSheets.encode("'" + SpreadsheetReports.LEDGER_TITLE + "'!A3:G");
+    private static final String LEDGER_RANGE = "'" + SpreadsheetReports.LEDGER_TITLE + "'!A3:";
     private final OpenJournal openJournal;
     private final OpenJournal readJournal;
     private final ReentrantLock writeLock = new ReentrantLock();
@@ -116,6 +116,7 @@ public final class JournalStore {
             if (slot.operation() != null) {
                 return recordedId(slot.operation(), digest);
             }
+            journal.prepareReports(0);
             Target target = target(journal.indexedRows(), transactionId);
             verifySnapshot(expected, target.snapshot());
             JournalEntry replacement = null;
@@ -246,8 +247,9 @@ public final class JournalStore {
         if (entry == null) {
             return "";
         }
-        return hash(DataArray.empty().add(entry.id()).add(entry.date().toString()).add(entry.debit())
-                .add(entry.credit()).add(entry.amount()).add(entry.memo()).add(entry.source()).toString());
+        DataArray values = DataArray.empty().add(entry.id()).add(entry.date().toString()).add(entry.debit())
+                .add(entry.credit()).add(entry.amount()).add(entry.memo()).add(entry.source());
+        return hashWithReceipt(values, entry.receiptUrl());
     }
 
     public JournalEntry register(String spreadsheetId, String principal, JournalSubmission submission, String source)
@@ -401,6 +403,13 @@ public final class JournalStore {
         DataArray parts = DataArray.empty().add(principal).add(source).add(submission.type().name())
                 .add(Objects.toString(submission.date(), "")).add(submission.amount()).add(submission.category())
                 .add(submission.from()).add(submission.to()).add(submission.counterparty()).add(submission.memo());
+        return hashWithReceipt(parts, submission.receiptUrl());
+    }
+
+    private static String hashWithReceipt(DataArray parts, String receiptUrl) {
+        if (!receiptUrl.isEmpty()) {
+            parts.add(receiptUrl);
+        }
         return hash(parts.toString());
     }
 
@@ -428,7 +437,7 @@ public final class JournalStore {
             JournalEntry base = original.entry();
             JournalEntry current = legacy == null ? base : legacy.entry();
             JournalEntry displayed = new JournalEntry(base.id(), base.date(), current.debit(), current.credit(),
-                    current.amount(), current.memo(), base.source());
+                    current.amount(), current.memo(), base.source(), base.receiptUrl());
             Classification debit = classification(accounts, current.debit());
             Classification credit = classification(accounts, current.credit());
             if (debit == Classification.EXPENSE) {
@@ -462,7 +471,8 @@ public final class JournalStore {
                     memo == null ? "" : memo);
             var posting = submission.resolve(accounts);
             return new JournalEntry(original.id(), original.date(), posting.debit(), posting.credit(),
-                    posting.amount(), memo == null ? original.memo() : posting.memo(), original.source());
+                    posting.amount(), memo == null ? original.memo() : posting.memo(), original.source(),
+                    original.receiptUrl());
         }
     }
 
@@ -524,8 +534,13 @@ public final class JournalStore {
 
         @Override
         public Map<String, JournalRows.Row> indexedRows() throws IOException, InterruptedException {
-            DataObject values = sheets.read(SHEETS_URL + id + "/values/" + ROWS
-                    + "?valueRenderOption=UNFORMATTED_VALUE", access.token());
+            String valuesUrl = SHEETS_URL + id + "/values/";
+            String raw = "?valueRenderOption=UNFORMATTED_VALUE";
+            var response = sheets.get(valuesUrl + GoogleSheets.encode(LEDGER_RANGE + "H") + raw, access.token());
+            // Before the receipt migration, the hidden journal can have exactly seven columns.
+            DataObject values = response.statusCode() == 400
+                    ? sheets.read(valuesUrl + GoogleSheets.encode(LEDGER_RANGE + "G") + raw, access.token())
+                    : sheets.readResponse(response);
             return JournalRows.indexed(values.optArray("values").orElseGet(DataArray::empty));
         }
 

@@ -3,26 +3,31 @@ package pro.eng.yui.app.kakeibot.discord;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
-import java.time.LocalDate;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
+import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.components.label.Label;
 import net.dv8tion.jda.api.components.textinput.TextInput;
 import net.dv8tion.jda.api.components.textinput.TextInputStyle;
+import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.CommandAutoCompleteInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
+import net.dv8tion.jda.api.exceptions.PermissionException;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.callbacks.IModalCallback;
 import net.dv8tion.jda.api.interactions.callbacks.IReplyCallback;
@@ -35,6 +40,7 @@ import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.DiscordUsers;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore;
+import pro.eng.yui.app.kakeibot.data.local.ReceiptChannel;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
@@ -62,6 +68,8 @@ public final class KakeiInteractions extends ListenerAdapter {
     private final GoogleSheets googleSheets;
     private final JournalStore journal;
     private final JournalInteractions journalInteractions;
+    private final ReceiptInteractions receipts;
+    private final ReceiptChannel receiptChannel;
     private final SpreadsheetLink spreadsheetLink;
     private final PlanInteractions plans;
     private final PlanAlertConfig planAlertConfig;
@@ -71,16 +79,23 @@ public final class KakeiInteractions extends ListenerAdapter {
 
     public KakeiInteractions(String administratorId, DiscordUsers allowedUsers,
                              SpreadsheetConfig spreadsheet, GoogleSheets googleSheets, JournalStore journal,
-                             PlanStore planStore) {
+                             PlanStore planStore, ReceiptChannel receiptChannel) {
         this.administratorId = administratorId;
         this.allowedUsers = allowedUsers;
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
         this.journal = journal;
         this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal, planStore);
+        this.receiptChannel = receiptChannel;
+        this.receipts = new ReceiptInteractions(this::mayUse, receiptChannel::matches,
+                (user, request) -> registerTransaction(user, request, true));
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
         this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
         this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);
+    }
+
+    public ListenerAdapter receipts() {
+        return receipts;
     }
 
     @Override
@@ -118,6 +133,15 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         if ("config".equals(event.getSubcommandName()) && administratorId.equals(event.getUser().getId())) {
             OptionMapping section = event.getOption("section");
+            OptionMapping receipt = event.getOption("receipt");
+            if (receipt != null) {
+                if (section == null) {
+                    configureReceiptChannel(event, receipt);
+                } else {
+                    event.reply("section と receipt は別々に指定してください。").setEphemeral(true).queue();
+                }
+                return;
+            }
             if (section == null) {
                 event.reply("設定項目を選んでください。")
                         .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート"),
@@ -160,14 +184,37 @@ public final class KakeiInteractions extends ListenerAdapter {
         event.reply(response(event)).queue();
     }
 
+    private void configureReceiptChannel(SlashCommandInteractionEvent event, OptionMapping option) {
+        var guild = event.getGuild();
+        var channel = guild == null ? null : guild.getTextChannelById(option.getAsChannel().getId());
+        if (channel == null || !channel.canTalk() || !guild.getSelfMember().hasPermission(channel, Permission.MESSAGE_HISTORY)) {
+            event.reply("Bot がメッセージを閲覧・送信できる、このサーバーのテキストチャンネルを選んでください。")
+                    .setEphemeral(true).queue();
+            return;
+        }
+        event.deferReply(true).queue(hook -> Thread.startVirtualThread(() -> {
+            try {
+                receiptChannel.save(channel.getId());
+                hook.editOriginal("レシート受付チャンネルを " + channel.getAsMention() + " に設定しました。")
+                        .setAllowedMentions(List.of()).queue();
+            } catch (IOException failure) {
+                hook.editOriginal("レシート受付チャンネルを保存できませんでした。").queue();
+            }
+        }));
+    }
+
     private void registerTransaction(SlashCommandInteractionEvent event, JournalSubmission.Type type) {
         JournalSubmission request;
+        String receiptMessage;
         try {
             String date = optionalText(event, "date");
+            String receipt = optionalText(event, "receipt");
+            String guild = event.isFromGuild() ? event.getGuild().getId() : "@me";
+            receiptMessage = receipt.isEmpty() ? "" : receiptMessageId(receipt, guild, event.getChannel().getId());
             request = new JournalSubmission(discordOperationId(event.getId()), type,
                     date.isEmpty() ? null : parseDate(date), event.getOption("amount", 0L, OptionMapping::getAsLong),
                     optionalText(event, "category"), optionalText(event, "from"), optionalText(event, "to"), "",
-                    optionalText(event, "memo"));
+                    optionalText(event, "memo"), receipt);
         } catch (DateTimeParseException failure) {
             event.reply("日付は YYYY-MM-DD 形式で指定してください。").queue();
             return;
@@ -177,16 +224,51 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         String userId = event.getUser().getId();
         event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
-            String response = registerTransaction(userId, request);
+            String error = verifyReceipt(event.getChannel(), receiptMessage);
+            String response = error == null ? registerTransaction(userId, request, false) : error;
             hook.editOriginal(response).setAllowedMentions(List.of()).queue();
         }));
     }
 
-    private String registerTransaction(String userId, JournalSubmission request) {
+    static String receiptMessageId(String link, String guildId, String channelId) {
+        String prefix = "https://discord.com/channels/" + guildId + "/" + channelId + "/";
+        String messageId = link.startsWith(prefix) ? link.substring(prefix.length()) : "";
+        try {
+            if (messageId.matches("[1-9][0-9]{0,19}") && Long.parseUnsignedLong(messageId) != 0) {
+                return messageId;
+            }
+        } catch (NumberFormatException invalid) {
+            // Reject IDs that cannot be represented as a Discord snowflake.
+        }
+        throw new IllegalArgumentException("同じチャンネルの投稿の「メッセージリンクをコピー」で取得したリンクを指定してください。");
+    }
+
+    private static String verifyReceipt(MessageChannel channel, String messageId) {
+        if (messageId.isEmpty()) {
+            return null;
+        }
+        try {
+            var message = channel.retrieveMessageById(messageId).submit().get(10, TimeUnit.SECONDS);
+            if (message.getAuthor().isBot() || message.isWebhookMessage()) {
+                return "レシート画像は利用者が投稿したメッセージを指定してください。";
+            }
+            return null;
+        } catch (PermissionException | ExecutionException | TimeoutException failure) {
+            return "レシートの元投稿を確認できませんでした。メッセージリンクと Bot の閲覧権限を確認してください。";
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return "レシートの元投稿の確認が中断されました。";
+        }
+    }
+
+    private String registerTransaction(String userId, JournalSubmission request, boolean resolveNames) {
         try {
             String id = spreadsheet.currentId();
             if (id.isEmpty()) {
                 return "先にスプレッドシートの連携先を設定してください。";
+            }
+            if (resolveNames) {
+                request = receiptAccountIds(request, googleSheets.readMaster(id));
             }
             JournalStore.Registration registration;
             try {
@@ -209,6 +291,26 @@ public final class KakeiInteractions extends ListenerAdapter {
             Thread.currentThread().interrupt();
             return "記帳処理が中断されました。もう一度送る前に仕訳帳を確認してください。";
         }
+    }
+
+    static JournalSubmission receiptAccountIds(JournalSubmission request, List<MasterAccount> accounts) {
+        String category = receiptAccountId(accounts, request.category(), transactionMasterKinds("out", "category"), "費目");
+        String from = receiptAccountId(accounts, request.from(), transactionMasterKinds("out", "from"), "支払元");
+        return new JournalSubmission(request.operationId(), request.type(), request.date(), request.amount(),
+                category, from, request.to(), request.counterparty(), request.memo(), request.receiptUrl());
+    }
+
+    private static String receiptAccountId(List<MasterAccount> accounts, String value,
+                                           Predicate<MasterAccount.Kind> allowed, String label) {
+        var candidates = accounts.stream().filter(account -> account.enabled() && allowed.test(account.kind())).toList();
+        if (candidates.stream().anyMatch(account -> account.id().equals(value))) {
+            return value;
+        }
+        var matches = candidates.stream().filter(account -> account.name().equals(value)).toList();
+        if (matches.size() != 1) {
+            throw new IllegalArgumentException(label + "に有効な名前または科目IDを指定してください。同名の場合は科目IDを使ってください。");
+        }
+        return matches.getFirst().id();
     }
 
     static UUID discordOperationId(String interactionId) {
@@ -527,6 +629,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             OptionMapping type = event.getOption("type");
             return kind -> type != null && "in".equals(type.getAsString()) && kind == MasterAccount.Kind.INCOME;
         }
+        return transactionMasterKinds(command, option);
+    }
+
+    private static Predicate<MasterAccount.Kind> transactionMasterKinds(String command, String option) {
         return switch (command == null ? "" : command) {
             case "out" -> "category".equals(option) ? kind -> kind == MasterAccount.Kind.EXPENSE
                     : kind -> kind == MasterAccount.Kind.CASH || kind == MasterAccount.Kind.DEPOSIT

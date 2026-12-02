@@ -58,6 +58,12 @@ final class SpreadsheetStyle {
         }
     }
 
+    static void applyReceiptColumn(DataArray requests, int id) {
+        header(requests, id, 2, 7, 8);
+        dimension(requests, id, "COLUMNS", 7, 8, 155);
+        stripe(requests, id, 3, 7, 8);
+    }
+
     private static void input(DataArray requests, int id) {
         sheet(requests, id, 0, 30, 75, 198, 214, 78, 30);
         dimension(requests, id, "ROWS", 1, 32, 27);

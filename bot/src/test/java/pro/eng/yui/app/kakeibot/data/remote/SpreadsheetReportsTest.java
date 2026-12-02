@@ -21,15 +21,15 @@ final class SpreadsheetReportsTest {
 
     @Test
     void installsTheFourReportAnchorsAndRecognizesAnInstalledReport() throws Exception {
-        DataArray ranges = DataArray.fromJson("[{},{},{},{},{},{}]");
+        DataArray ranges = DataArray.fromJson("[{},{},{},{},{},{},{},{}]");
         DataArray requests = SpreadsheetReports.requests(TABS, ranges, 1000, "bot@example.invalid");
         assertTrue(requests.getObject(0).getObject("addSheet").getObject("properties").getBoolean("hidden"));
         List<DataObject> formulas = formulas(requests);
-        assertEquals(4, formulas.size());
-        assertEquals(List.of(0, 0, 5, 0), formulas.stream()
+        assertEquals(5, formulas.size());
+        assertEquals(List.of(0, 0, 5, 0, 7), formulas.stream()
                 .map(request -> request.getObject("start").getInt("columnIndex")).toList());
-        assertEquals(4, SpreadsheetReports.anchors().size());
-        for (int index = 0; index < formulas.size(); index++) {
+        assertEquals(5, SpreadsheetReports.anchors().size());
+        for (int index = 0; index < 4; index++) {
             String formula = formula(formulas.get(index));
             assertTrue(formula.startsWith("=LET("));
             assertFalse(formula.contains("CHOOSECOLS("));
@@ -37,6 +37,10 @@ final class SpreadsheetReportsTest {
             assertBalancedDelimiters(formula);
             ranges.getObject(index).put("values", DataArray.empty().add(DataArray.empty().add(formula)));
         }
+        String receipt = formula(formulas.get(4));
+        assertTrue(receipt.contains("XLOOKUP(tx,'仕訳原本'!A4:A,'仕訳原本'!H4:H"));
+        assertTrue(receipt.contains("HYPERLINK(link,"));
+        assertBalancedDelimiters(receipt);
         String trend = formula(formulas.get(3));
         assertTrue(trend.contains("SORT(UNIQUE(FILTER(keys,keys<>\"\")),1,TRUE)"));
         assertTrue(trend.contains("MAKEARRAY(ROWS(ordered),6"));
@@ -44,7 +48,10 @@ final class SpreadsheetReportsTest {
         assertTrue(trend.contains("(dates>=periodstart)*(dates<=periodend)*effective"));
         assertTrue(trend.contains("IF(SUM(expenseok)+SUM(incomeok)=0,\"該当なし\""));
         Map<String, SpreadsheetReports.Tab> installed = new HashMap<>(TABS);
-        installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 7));
+        installed.put(SpreadsheetReports.LEDGER_TITLE, new SpreadsheetReports.Tab(4, 1000, 8));
+        ranges.getObject(6).put("values", DataArray.empty().add(DataArray.empty().add("レシート画像"))
+                .add(DataArray.empty().add(receipt)));
+        ranges.getObject(7).put("values", DataArray.empty().add(DataArray.empty().add("レシート画像")));
         ranges.getObject(5).put("values", DataArray.empty().add(DataArray.empty().add(SpreadsheetReports.LEDGER_MARKER)));
         assertTrue(SpreadsheetReports.requests(installed, ranges, 1000, "bot@example.invalid").isEmpty());
     }
@@ -66,10 +73,18 @@ final class SpreadsheetReportsTest {
         snapshot.add(DataObject.empty());
         snapshot.add(DataObject.empty().put("values", DataArray.empty()
                 .add(DataArray.empty().add(SpreadsheetReports.LEDGER_MARKER))));
+        snapshot.add(DataObject.empty()).add(DataObject.empty());
         DataArray requests = SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid");
-        assertEquals(4, formulas(requests).size());
-        assertTrue(formulas(requests).stream().map(SpreadsheetReportsTest::formula)
+        assertEquals(5, formulas(requests).size());
+        assertTrue(formulas(requests).stream().limit(4).map(SpreadsheetReportsTest::formula)
                 .allMatch(value -> value.contains("kakeibot-report-v4") && !value.contains("CHOOSECOLS(")));
+        var expansion = requests.stream(DataArray::getObject)
+                .flatMap(request -> request.optObject("appendDimension").stream()).findFirst().orElseThrow();
+        assertEquals(4, expansion.getInt("sheetId"));
+        assertEquals("COLUMNS", expansion.getString("dimension"));
+        snapshot.getObject(6).put("values", DataArray.empty().add(DataArray.empty()).add(DataArray.empty().add(100)));
+        assertThrows(SpreadsheetReports.Conflict.class,
+                () -> SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid"));
         assertFalse(requests.stream(DataArray::getObject).anyMatch(request ->
                 request.optObject("copyPaste").isPresent() || request.optObject("addSheet").isPresent()));
     }
@@ -77,7 +92,7 @@ final class SpreadsheetReportsTest {
     @Test
     void preservesOccupiedReportRegionsAndDetectsCalculationErrors() {
         DataArray occupied = DataArray.fromJson("""
-                [{},{"values":[["既存の集計"]]}, {}, {}, {}, {}]
+                [{},{"values":[["既存の集計"]]}, {}, {}, {}, {}, {}, {}]
                 """);
         var conflict = assertThrows(SpreadsheetReports.Conflict.class,
                 () -> SpreadsheetReports.requests(TABS, occupied, 1000, "bot@example.invalid"));
@@ -96,7 +111,7 @@ final class SpreadsheetReportsTest {
         assertEquals("'仕訳帳'!A4:G", SpreadsheetReports.ranges(tabs).get(0));
         assertEquals("'仕訳帳'!A1", SpreadsheetReports.ranges(tabs).get(4));
         DataArray requests = SpreadsheetReports.requests(tabs, DataArray.fromJson("""
-                [{}, {}, {}, {}, {"values":[["From"]]}, {}]
+                [{}, {}, {}, {}, {"values":[["From"]]}, {}, {}, {}]
                 """), 1000, "bot@example.invalid");
         assertEquals("ROWS", requests.getObject(3).getObject("appendDimension").getString("dimension"));
         assertEquals(2000, SpreadsheetReports.rowCapacity(250));
@@ -105,7 +120,7 @@ final class SpreadsheetReportsTest {
     @Test
     void migratesLegacyRowsAndClearsOnlyTheManagedRightHandFormula() throws Exception {
         DataArray values = DataArray.fromJson("""
-                [{"values":[["TRN-26120001","2026-12-02","FOOD","CASH",1200,"昼食","Discord"]]}, {}, {}, {}, {}, {}]
+                [{"values":[["TRN-26120001","2026-12-02","FOOD","CASH",1200,"昼食","Discord"]]}, {}, {}, {}, {}, {}, {}, {}]
                 """);
         String oldFormula = "=LET(reportversion,\"kakeibot-report-v1\",1)";
         values.getObject(3).put("values", DataArray.empty().add(DataArray.empty().add(oldFormula)));
@@ -131,7 +146,7 @@ final class SpreadsheetReportsTest {
     @Test
     void refusesToMoveUnrecognizedEntriesOrReuseAnUnmanagedLedger() {
         DataArray values = DataArray.fromJson("""
-                [{"values":[["手入力のメモ"]]}, {}, {}, {}, {}, {}]
+                [{"values":[["手入力のメモ"]]}, {}, {}, {}, {}, {}, {}, {}]
                 """);
         assertThrows(java.io.IOException.class,
                 () -> SpreadsheetReports.requests(TABS, values, 1000, "bot@example.invalid"));

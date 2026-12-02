@@ -31,7 +31,7 @@ final class JournalRows {
     static Map<String, Row> indexed(DataArray rows) throws IOException {
         Map<String, Row> entries = new HashMap<>();
         try {
-            if (rows.isEmpty() || !rows.getArray(0).toList().equals(SpreadsheetLayout.JOURNAL_HEADERS)) {
+            if (rows.isEmpty() || !SpreadsheetLayout.journalHeadersMatch(rows.getArray(0).toList())) {
                 throw new IllegalArgumentException("Unexpected journal header");
             }
             for (int index = 1; index < rows.length(); index++) {
@@ -43,7 +43,7 @@ final class JournalRows {
                 JournalEntry entry = new JournalEntry(id, readDate(values.get(1)),
                         (String) values.get(2), (String) values.get(3),
                         new BigDecimal(values.get(4).toString()).longValueExact(),
-                        (String) values.get(5), (String) values.get(6));
+                        (String) values.get(5), (String) values.get(6), values.size() > 7 ? (String) values.get(7) : "");
                 if (!id.matches("(TRN|INI|FIX)-[0-9]{2}(0[1-9]|1[0-2])[0-9]{4}") || id.endsWith("0000")
                         || entry.date().getYear() < 2000 || entry.date().getYear() > 2099
                         || entry.debit().isBlank() || entry.credit().isBlank() || entry.debit().equals(entry.credit())
@@ -72,7 +72,7 @@ final class JournalRows {
     }
 
     static DataObject replace(int sheetId, int rowIndex, JournalEntry entry) {
-        var range = SpreadsheetReports.grid(sheetId, rowIndex, rowIndex + 1, 0, 7);
+        var range = SpreadsheetReports.grid(sheetId, rowIndex, rowIndex + 1, 0, SpreadsheetLayout.JOURNAL_HEADERS.size());
         DataArray rows = DataArray.empty();
         if (entry != null) {
             rows.add(cells(entry));
@@ -84,7 +84,7 @@ final class JournalRows {
     private static DataObject cells(JournalEntry entry) {
         DataArray cells = DataArray.empty();
         for (Object value : List.of(entry.id(), entry.date().toString(), entry.debit(), entry.credit(),
-                entry.amount(), entry.memo(), entry.source())) {
+                entry.amount(), entry.memo(), entry.source(), entry.receiptUrl())) {
             String field = value instanceof Number ? "numberValue" : "stringValue";
             cells.add(DataObject.empty().put("userEnteredValue", DataObject.empty().put(field, value)));
         }

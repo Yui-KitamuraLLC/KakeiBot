@@ -24,6 +24,8 @@ java -jar target/kakeibot.jar
 
 通常起動では Discord Gateway に接続し、グローバル登録の確認まで終えると `BOT_READY kakeibot` を出力する。スプレッドシートの設定結果や各コマンドの応答は、操作したチャンネルに表示する。
 
+通常起動の前に Discord Developer Portal の対象アプリの **Bot** 設定で **Message Content Intent** を有効にする。画像添付を検出して「支出記帳開始」を返信するには、管理者が `/kakei config receipt:#チャンネル` で受付先を設定する。対象チャンネルで Bot にチャンネルの閲覧、メッセージ履歴の読み取り、メッセージの送信を許可する。[Discord の Gateway Intents](https://docs.discord.com/developers/events/gateway#message-content-intent)
+
 ## 支払・入金予定と期限通知
 
 予定、支払状態、通知済みの記録は、連携先の `支払・入金予定` タブに保存する。旧版の `plans.json` がある場合は、このタブを初めて作る際に予定を移行する。移行先と完了状態は `plan-sheet-migration` に記録する。連携先を変更すると、そのスプレッドシートの予定を使う。

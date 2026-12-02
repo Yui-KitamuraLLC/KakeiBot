@@ -2,6 +2,7 @@ package pro.eng.yui.app.kakeibot.discord;
 
 import java.util.List;
 
+import net.dv8tion.jda.api.entities.channel.ChannelType;
 import net.dv8tion.jda.api.interactions.DiscordLocale;
 import net.dv8tion.jda.api.interactions.commands.Command;
 import net.dv8tion.jda.api.interactions.commands.OptionType;
@@ -25,7 +26,9 @@ public final class KakeiCommands {
                 .addSubcommands(
                         new SubcommandData("out", "支出を登録する").addOptions(
                                 amount(true), masterOption("category", "費目", true), masterOption("from", "支払元", true),
-                                date(false, "取引日"), memo()),
+                                date(false, "取引日"), memo(),
+                                text("receipt", "同じチャンネルに投稿したレシート画像のメッセージリンク", false)
+                                        .setMaxLength(150)),
                         new SubcommandData("in", "収入を登録する").addOptions(
                                 amount(true), masterOption("category", "収入科目", true), masterOption("to", "入金先", true),
                                 date(false, "取引日"), memo()),
@@ -42,7 +45,9 @@ public final class KakeiCommands {
                                         .addChoice("科目", "categories")
                                         .addChoice("開始残高", "opening")
                                         .addChoice("スプレッドシート", SPREADSHEET_SECTION)
-                                        .addChoice("期限通知", "alerts")))
+                                        .addChoice("期限通知", "alerts"),
+                                new OptionData(OptionType.CHANNEL, "receipt", "レシート画像を受け付けるチャンネル", false)
+                                        .setChannelTypes(ChannelType.TEXT)))
                 .addSubcommandGroups(plan());
     }
 

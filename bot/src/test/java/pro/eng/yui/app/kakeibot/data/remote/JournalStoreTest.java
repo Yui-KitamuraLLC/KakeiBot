@@ -32,9 +32,10 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 final class JournalStoreTest {
     @Test
-    void reservesBothIdsAndWritesTheSevenColumnsInOneBatch() {
+    void reservesBothIdsAndWritesTheReceiptLinkInOneBatch() {
         JournalEntry entry = new JournalEntry("TRN-26120001", LocalDate.of(2026, 12, 2),
-                "FOOD", "CASH", 1200, "=memo", "スプレッドシート");
+                "FOOD", "CASH", 1200, "=memo", "Discord",
+                "https://discord.com/channels/1/2/3");
         DataArray batch = JournalStore.requests(9, 1_100_000_000, "operation", "hash", entry);
         assertEquals(3, batch.length());
         var operation = batch.getObject(0).getObject("createDeveloperMetadata").getObject("developerMetadata");
@@ -45,7 +46,8 @@ final class JournalStoreTest {
         var append = batch.getObject(2).getObject("appendCells");
         assertEquals(9, append.getInt("sheetId"));
         DataArray cells = append.getArray("rows").getObject(0).getArray("values");
-        assertEquals(7, cells.length());
+        assertEquals(8, cells.length());
+        assertEquals(entry.receiptUrl(), cells.getObject(7).getObject("userEnteredValue").getString("stringValue"));
         assertEquals(1200, cells.getObject(4).getObject("userEnteredValue").getLong("numberValue"));
         assertEquals("=memo", cells.getObject(5).getObject("userEnteredValue").getString("stringValue"));
     }
@@ -58,6 +60,10 @@ final class JournalStoreTest {
                 """);
         Map<String, JournalEntry> entries = JournalRows.read(rows);
         assertEquals(LocalDate.of(2026, 12, 2), entries.get("TRN-26120001").date());
+        assertEquals("", entries.get("TRN-26120001").receiptUrl());
+        var updated = DataArray.empty().add(DataArray.fromCollection(SpreadsheetLayout.JOURNAL_HEADERS));
+        updated.add(DataArray.fromCollection(rows.getArray(2).toList()).add("https://discord.com/channels/1/2/3"));
+        assertEquals("https://discord.com/channels/1/2/3", JournalRows.read(updated).get("TRN-26120001").receiptUrl());
         assertEquals("TRN-26120002", JournalStore.nextId(entries, LocalDate.of(2026, 12, 3), Type.OUT));
         assertEquals("TRN-26110001", JournalStore.nextId(entries, LocalDate.of(2026, 11, 3), Type.OUT));
         assertThrows(IOException.class, () -> JournalRows.read(rows.add(rows.getArray(2))));
@@ -224,8 +230,15 @@ final class JournalStoreTest {
     void correctsInPlaceAndRemovesTheOriginalFromReportsAfterCancellation() throws Exception {
         var book = new Book();
         var store = new JournalStore(id -> book);
-        var registration = submission(UUID.randomUUID(), 1200);
+        var registration = new JournalSubmission(UUID.randomUUID(), Type.OUT, LocalDate.of(2026, 12, 2),
+                1200, "FOOD", "CASH", "", "", "昼食", "https://discord.com/channels/1/2/3");
         var original = store.register("book", "user", registration, "Discord");
+        assertEquals(registration.receiptUrl(), original.receiptUrl());
+        assertEquals(original, store.register("book", "user", registration, "Discord"));
+        var changedLink = new JournalSubmission(registration.operationId(), Type.OUT, registration.date(),
+                1200, "FOOD", "CASH", "", "", "昼食", "https://discord.com/channels/1/2/4");
+        assertThrows(JournalStore.OperationConflict.class,
+                () -> store.register("book", "user", changedLink, "Discord"));
         var target = store.inspect("book", original.id());
         var update = new Correction(800L, "TRANSPORT", "", "", null);
         UUID correctionId = UUID.randomUUID();
@@ -238,6 +251,7 @@ final class JournalStoreTest {
         assertEquals(original.date(), revised.date());
         assertEquals(original.source(), revised.source());
         assertEquals(original.memo(), revised.memo());
+        assertEquals(original.receiptUrl(), revised.receiptUrl());
         assertEquals("TRANSPORT", revised.debit());
         assertEquals(BigInteger.valueOf(800), store.spending("book", original.date(), original.date()).total());
         assertThrows(JournalStore.TransactionChanged.class, () -> store.amend("book", "editor", UUID.randomUUID(),
@@ -401,7 +415,7 @@ final class JournalStoreTest {
             var cells = rows.getObject(0).getArray("values");
             var entry = new JournalEntry(value(cells, 0), LocalDate.parse(value(cells, 1)), value(cells, 2),
                     value(cells, 3), cells.getObject(4).getObject("userEnteredValue").getLong("numberValue"),
-                    value(cells, 5), value(cells, 6));
+                    value(cells, 5), value(cells, 6), value(cells, 7));
             entries.put(entry.id(), new JournalRows.Row(rowIndex, entry));
         }
 

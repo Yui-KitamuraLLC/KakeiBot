@@ -363,12 +363,12 @@ final class JournalInteractions {
         return Label.of(label, TextInput.create(id, TextInputStyle.SHORT).setRequired(required).setMaxLength(limit).build());
     }
 
-    private static String value(ModalInteractionEvent event, String field) {
+    static String value(ModalInteractionEvent event, String field) {
         var item = event.getValue(field);
         return item == null ? "" : item.getAsString().strip();
     }
 
-    private static long amount(String value, boolean zeroOk) {
+    static long amount(String value, boolean zeroOk) {
         if (!value.matches(zeroOk ? "0|[1-9][0-9]{0,14}" : "[1-9][0-9]{0,14}")) {
             throw new IllegalArgumentException((zeroOk ? "残高は0円以上" : "金額は1円以上") + "15桁以内の整数で指定してください。");
         }

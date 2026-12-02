@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
+import net.dv8tion.jda.api.requests.GatewayIntent;
 import net.dv8tion.jda.api.entities.Activity;
 
 import pro.eng.yui.app.kakeibot.discord.GlobalCommandRegistration;
@@ -20,6 +21,7 @@ import pro.eng.yui.app.kakeibot.discord.PlanAlerts;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.local.DiscordUsers;
+import pro.eng.yui.app.kakeibot.data.local.ReceiptChannel;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.data.remote.PlanSheet;
@@ -64,7 +66,8 @@ public final class BotMain {
                 GlobalCommandRegistration.register(applicationId, token);
                 return;
             }
-            bot = JDABuilder.createLight(token, List.of())
+            bot = JDABuilder.createLight(token,
+                            List.of(GatewayIntent.GUILD_MESSAGES, GatewayIntent.MESSAGE_CONTENT))
                     .setEnableShutdownHook(false)
                     .build();
             JDA runningBot = bot;
@@ -84,8 +87,9 @@ public final class BotMain {
             }
             DiscordUsers users = new DiscordUsers(stateDirectory, allowedUsers);
             PlanStore planStore = new PlanStore(stateDirectory, spreadsheet, new PlanSheet(sheets));
-            var interactions = new KakeiInteractions(administratorId, users, spreadsheet, sheets, journal, planStore);
-            bot.addEventListener(interactions);
+            var interactions = new KakeiInteractions(administratorId, users, spreadsheet, sheets, journal, planStore,
+                    new ReceiptChannel(stateDirectory));
+            bot.addEventListener(interactions, interactions.receipts());
             var alerts = PlanAlerts.start(bot, planStore, interactions::mayUse);
             Runtime.getRuntime().addShutdownHook(new Thread(alerts::shutdownNow, "kakeibot-alerts-shutdown"));
             String version = BotMain.class.getPackage().getImplementationVersion();

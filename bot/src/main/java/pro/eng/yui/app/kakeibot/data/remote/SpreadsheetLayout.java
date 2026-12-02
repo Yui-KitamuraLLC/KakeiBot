@@ -16,7 +16,13 @@ final class SpreadsheetLayout {
     static final String MASTER_NAME = "科目マスタ";
     static final List<String> MASTER_HEADERS = List.of("科目ID", "科目名", "分類", "区分", "有効");
     static final String JOURNAL_NAME = "仕訳帳";
-    static final List<String> JOURNAL_HEADERS = List.of("取引ID", "取引日", "借方科目", "貸方科目", "金額", "メモ", "入力元");
+    static final String RECEIPT_HEADER = "レシート画像";
+    static final List<String> JOURNAL_HEADERS = List.of("取引ID", "取引日", "借方科目", "貸方科目", "金額", "メモ", "入力元",
+            RECEIPT_HEADER);
+
+    static boolean journalHeadersMatch(List<?> values) {
+        return values.equals(JOURNAL_HEADERS) || values.equals(JOURNAL_HEADERS.subList(0, 7));
+    }
     private static final Set<GridRange> REPORT_INPUT = Set.of(
             new GridRange(0, 1, 1, 2), new GridRange(0, 1, 3, 4));
     private static final Set<GridRange> TREND_INPUT = Set.of(
@@ -78,11 +84,12 @@ final class SpreadsheetLayout {
             }
             DataObject properties = sheet.getObject("properties");
             DataObject grid = properties.optObject("gridProperties").orElseGet(DataObject::empty);
+            int minimumColumns = JOURNAL_NAME.equals(spec.title()) ? 7 : spec.minimumColumns();
             if (!properties.getString("sheetType", "GRID").equals("GRID")
-                    || grid.getInt("columnCount", 0) < spec.minimumColumns()
+                    || grid.getInt("columnCount", 0) < minimumColumns
                     || grid.getInt("rowCount", 0) < spec.minimumRows()) {
                 problems.add("「" + spec.title() + "」には " + spec.minimumRows()
-                        + " 行・" + spec.minimumColumns() + " 列以上のグリッドが必要です。");
+                        + " 行・" + minimumColumns + " 列以上のグリッドが必要です。");
                 continue;
             }
             checkProtection(spec, sheet);
@@ -122,7 +129,9 @@ final class SpreadsheetLayout {
             ValueCheck check = checks.get(index);
             DataArray rows = valueRanges.getObject(index).optArray("values").orElseGet(DataArray::empty);
             List<Object> values = rows.isEmpty() ? List.of() : rows.getArray(0).toList();
-            if (!values.equals(check.expected())) {
+            boolean matches = check.expected().equals(JOURNAL_HEADERS)
+                    ? journalHeadersMatch(values) : values.equals(check.expected());
+            if (!matches) {
                 findings.add("「" + check.sheet() + "」の " + check.address() + " を「"
                         + String.join(" / ", check.expected()) + "」にしてください。");
             }

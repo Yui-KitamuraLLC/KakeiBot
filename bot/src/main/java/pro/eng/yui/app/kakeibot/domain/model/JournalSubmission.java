@@ -8,9 +8,14 @@ import java.util.function.Predicate;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Kind;
 
 public record JournalSubmission(UUID operationId, Type type, LocalDate date, long amount, String category,
-                                String from, String to, String counterparty, String memo) {
+                                String from, String to, String counterparty, String memo, String receiptUrl) {
     public static final long MAX_AMOUNT = 999_999_999_999_999L;
     public static final String OPENING_EQUITY = "開始残高繰越";
+
+    public JournalSubmission(UUID operationId, Type type, LocalDate date, long amount, String category,
+                             String from, String to, String counterparty, String memo) {
+        this(operationId, type, date, amount, category, from, to, counterparty, memo, "");
+    }
 
     public JournalSubmission {
         if (type == Type.OPENING && date == null) {
@@ -70,7 +75,7 @@ public record JournalSubmission(UUID operationId, Type type, LocalDate date, lon
         }
         String detail = counterparty.isEmpty() ? memo
                 : "相手先 " + counterparty + (memo.isEmpty() ? "" : "\n" + memo);
-        return new Posting(debit, credit, amount, detail);
+        return new Posting(debit, credit, amount, detail, receiptUrl);
     }
 
     private static MasterAccount account(List<MasterAccount> accounts, String id, Predicate<Kind> allowed,
@@ -84,9 +89,9 @@ public record JournalSubmission(UUID operationId, Type type, LocalDate date, lon
         OUT, IN, MOVE, OPENING
     }
 
-    public record Posting(String debit, String credit, long amount, String memo) {
+    public record Posting(String debit, String credit, long amount, String memo, String receiptUrl) {
         public JournalEntry entry(String id, LocalDate date, String source) {
-            return new JournalEntry(id, date, debit, credit, amount, memo, source);
+            return new JournalEntry(id, date, debit, credit, amount, memo, source, receiptUrl);
         }
     }
 }

@@ -16,6 +16,14 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification;
 final class SpreadsheetReports {
     static final String LEDGER_TITLE = "仕訳原本";
     static final String LEDGER_MARKER = "kakeibot-ledger-v1";
+    private static final String RECEIPT_MARKER = "kakeibot-receipt-v1";
+    private static final String RECEIPT_RANGE = "H3:H";
+    private static final String RECEIPT_FORMULA = """
+            =LET(reportversion,"kakeibot-receipt-v1",
+              MAP(A4:A,LAMBDA(tx,IF(tx="","",LET(
+                link,XLOOKUP(tx,'仕訳原本'!A4:A,'仕訳原本'!H4:H,""),
+                IF(LEFT(link,29)="https://discord.com/channels/",HYPERLINK(link,"画像投稿を開く"),""))))))
+            """.strip();
     private static final String LEGACY_MARKER = "kakeibot-report-v1";
     private static final String PREVIOUS_MARKER = "kakeibot-report-v2";
     private static final String CURRENT_LEGACY_MARKER = "kakeibot-report-v3";
@@ -141,13 +149,20 @@ final class SpreadsheetReports {
         Tab journal = tabs.get(SpreadsheetLayout.JOURNAL_NAME);
         ranges.add("'" + SpreadsheetLayout.JOURNAL_NAME + "'!" + (journal.rows() >= 4 && journal.columns() >= 9
                 ? "I4" : "A1"));
-        ranges.add("'" + (tabs.containsKey(LEDGER_TITLE) ? LEDGER_TITLE : SpreadsheetLayout.JOURNAL_NAME) + "'!A1");
+        Tab ledger = tabs.get(LEDGER_TITLE);
+        ranges.add("'" + (ledger == null ? SpreadsheetLayout.JOURNAL_NAME : LEDGER_TITLE) + "'!A1");
+        ranges.add(receiptRange(SpreadsheetLayout.JOURNAL_NAME, journal));
+        ranges.add(ledger == null ? "'" + SpreadsheetLayout.JOURNAL_NAME + "'!A1" : receiptRange(LEDGER_TITLE, ledger));
         return ranges;
+    }
+
+    private static String receiptRange(String title, Tab tab) {
+        return "'" + title + "'!" + (tab.columns() >= 8 && tab.rows() >= 3 ? RECEIPT_RANGE : "A1");
     }
 
     static DataArray requests(Map<String, Tab> tabs, DataArray responses, int rowCapacity, String editor)
             throws IOException {
-        if (responses.length() != REPORTS.size() + 2) {
+        if (responses.length() != REPORTS.size() + 4) {
             throw new IOException("帳票の表示範囲を確認できませんでした。");
         }
         DataArray requests = DataArray.empty();
@@ -192,7 +207,49 @@ final class SpreadsheetReports {
                 SpreadsheetStyle.applyDateColumn(requests, tab.id());
             }
         }
+        if (!migration) {
+            prepareReceiptColumn(tabs.get(LEDGER_TITLE), LEDGER_TITLE, rows(responses, REPORTS.size() + 3), requests);
+        }
+        prepareReceiptColumn(tabs.get(SpreadsheetLayout.JOURNAL_NAME), SpreadsheetLayout.JOURNAL_NAME,
+                rows(responses, REPORTS.size() + 2), requests);
         return requests;
+    }
+
+    private static void prepareReceiptColumn(Tab tab, String title, DataArray existing, DataArray requests)
+            throws Conflict {
+        boolean ledger = LEDGER_TITLE.equals(title);
+        if (tab.columns() < 8 || tab.rows() < 3) {
+            existing = DataArray.empty();
+        }
+        Object header = cellValue(existing, 0);
+        if (!header.equals("") && !SpreadsheetLayout.RECEIPT_HEADER.equals(header)) {
+            throw new Conflict(title, RECEIPT_RANGE);
+        }
+        if (ledger && SpreadsheetLayout.RECEIPT_HEADER.equals(header)) {
+            return;
+        }
+        if (!ledger && cellValue(existing, 1) instanceof String formula && managed(formula, RECEIPT_MARKER)) {
+            if (header.equals("")) {
+                requests.add(writeCell(tab.id(), 2, 7, "stringValue", SpreadsheetLayout.RECEIPT_HEADER));
+            }
+            return;
+        }
+        for (int index = 1; index < existing.length(); index++) {
+            if (!existing.getArray(index).toList().stream().allMatch(""::equals)) {
+                throw new Conflict(title, RECEIPT_RANGE);
+            }
+        }
+        if (tab.columns() < 8) {
+            requests.add(DataObject.empty().put("appendDimension", DataObject.empty()
+                    .put("sheetId", tab.id()).put("dimension", "COLUMNS").put("length", 8 - tab.columns())));
+        }
+        if (header.equals("")) {
+            requests.add(writeCell(tab.id(), 2, 7, "stringValue", SpreadsheetLayout.RECEIPT_HEADER));
+        }
+        if (!ledger) {
+            requests.add(writeCell(tab.id(), 3, 7, "formulaValue", RECEIPT_FORMULA));
+            SpreadsheetStyle.applyReceiptColumn(requests, tab.id());
+        }
     }
 
     private static void migrateLedger(Map<String, Tab> tabs, DataArray values, int rowCapacity, String editor,
@@ -236,11 +293,12 @@ final class SpreadsheetReports {
     }
 
     private static String firstValue(DataArray values) {
-        if (values.isEmpty() || values.getArray(0).isEmpty()) {
-            return "";
-        }
-        Object first = values.getArray(0).toList().getFirst();
-        return first instanceof String text ? text : "";
+        return cellValue(values, 0) instanceof String text ? text : "";
+    }
+
+    private static Object cellValue(DataArray values, int row) {
+        return values.length() <= row || values.getArray(row).isEmpty() ? ""
+                : values.getArray(row).toList().getFirst();
     }
 
     private static boolean managed(String formula, String marker) {
@@ -253,8 +311,10 @@ final class SpreadsheetReports {
     }
 
     static List<String> anchors() {
-        return REPORTS.stream().map(report -> "'" + report.title() + "'!" + (char) ('A' + report.startColumn()) + "4")
-                .toList();
+        var anchors = new ArrayList<>(REPORTS.stream()
+                .map(report -> "'" + report.title() + "'!" + (char) ('A' + report.startColumn()) + "4").toList());
+        anchors.add("'" + SpreadsheetLayout.JOURNAL_NAME + "'!H4");
+        return anchors;
     }
 
     static void checkErrors(DataArray sheets) throws IOException {
@@ -277,12 +337,15 @@ final class SpreadsheetReports {
     }
 
     private static DataObject anchor(int sheetId, Report report) {
-        DataObject cell = DataObject.empty().put("userEnteredValue",
-                DataObject.empty().put("formulaValue", report.formula()));
+        return writeCell(sheetId, 3, report.startColumn(), "formulaValue", report.formula());
+    }
+
+    private static DataObject writeCell(int sheetId, int rowIndex, int columnIndex, String field, String value) {
+        DataObject cell = DataObject.empty().put("userEnteredValue", DataObject.empty().put(field, value));
         DataObject row = DataObject.empty().put("values", DataArray.empty().add(cell));
         return DataObject.empty().put("updateCells", DataObject.empty()
-                .put("start", DataObject.empty().put("sheetId", sheetId).put("rowIndex", 3)
-                        .put("columnIndex", report.startColumn()))
+                .put("start", DataObject.empty().put("sheetId", sheetId).put("rowIndex", rowIndex)
+                        .put("columnIndex", columnIndex))
                 .put("rows", DataArray.empty().add(row)).put("fields", "userEnteredValue"));
     }
 
