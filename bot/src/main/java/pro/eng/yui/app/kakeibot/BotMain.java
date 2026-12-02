@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
+import net.dv8tion.jda.api.entities.Activity;
 
 import pro.eng.yui.app.kakeibot.discord.GlobalCommandRegistration;
 import pro.eng.yui.app.kakeibot.discord.KakeiCommands;
@@ -70,6 +71,10 @@ public final class BotMain {
             Path stateDirectory = Path.of(System.getenv().getOrDefault("STATE_DIRECTORY", ".kakeibot"));
             SpreadsheetConfig spreadsheet = new SpreadsheetConfig(stateDirectory);
             bot.addEventListener(new KakeiInteractions(administratorId, allowedUsers, spreadsheet, new GoogleSheets()));
+            String version = BotMain.class.getPackage().getImplementationVersion();
+            if (version != null) {
+                bot.getPresence().setActivity(Activity.customStatus("v" + version));
+            }
             System.out.println("BOT_READY kakeibot");
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();

@@ -41,6 +41,11 @@
         <version>3.5.0</version>
         <configuration>
           <forceCreation>true</forceCreation>
+          <archive>
+            <manifestEntries>
+              <Implementation-Version>${project.version}</Implementation-Version>
+            </manifestEntries>
+          </archive>
         </configuration>
       </plugin>
       <plugin>
