@@ -75,7 +75,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
         this.journal = journal;
-        this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal);
+        this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal, planStore);
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
         this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
         this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);

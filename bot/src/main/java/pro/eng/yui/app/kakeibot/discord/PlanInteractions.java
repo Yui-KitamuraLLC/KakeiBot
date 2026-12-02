@@ -152,7 +152,7 @@ final class PlanInteractions {
         }
     }
 
-    private static Stream<Occurrence> occurrences(Plan plan, LocalDate from, LocalDate through) {
+    static Stream<Occurrence> occurrences(Plan plan, LocalDate from, LocalDate through) {
         LocalDate date = plan.nextDay(from);
         if (through == null) {
             return Stream.of(new Occurrence(plan, date));
@@ -279,7 +279,7 @@ final class PlanInteractions {
 
     private record PendingEdit(String token, Plan plan, Instant expiresAt) {}
 
-    private record Occurrence(Plan plan, LocalDate date) {}
+    record Occurrence(Plan plan, LocalDate date) {}
 
     private static String key(Plan plan) {
         return plan.type() + ":" + plan.id() + ":" + plan.revision();

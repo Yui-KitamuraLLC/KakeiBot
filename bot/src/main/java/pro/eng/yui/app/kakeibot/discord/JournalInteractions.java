@@ -1,7 +1,6 @@
 package pro.eng.yui.app.kakeibot.discord;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -11,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
@@ -25,13 +25,13 @@ import net.dv8tion.jda.api.interactions.callbacks.IModalCallback;
 import net.dv8tion.jda.api.modals.Modal;
 import net.dv8tion.jda.api.utils.FileUpload;
 
+import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore.Correction;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore.CorrectionTarget;
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
-import pro.eng.yui.app.kakeibot.domain.model.JournalSpending;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
@@ -48,12 +48,14 @@ final class JournalInteractions {
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets sheets;
     private final JournalStore journal;
+    private final PlanStore plans;
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
 
-    JournalInteractions(SpreadsheetConfig spreadsheet, GoogleSheets sheets, JournalStore journal) {
+    JournalInteractions(SpreadsheetConfig spreadsheet, GoogleSheets sheets, JournalStore journal, PlanStore plans) {
         this.spreadsheet = spreadsheet;
         this.sheets = sheets;
         this.journal = journal;
+        this.plans = plans;
     }
 
     static boolean handles(String id) {
@@ -63,7 +65,7 @@ final class JournalInteractions {
     void view(SlashCommandInteractionEvent event) {
         String value = event.getOption("period", "", option -> option.getAsString().strip());
         if (value.isEmpty()) {
-            event.reply("支出を確認する期間を選んでください。").setEphemeral(true)
+            event.reply("帳票の期間を選んでください。")
                     .addComponents(ActionRow.of(Button.secondary(PERIOD + "today", "今日"),
                             Button.primary(PERIOD + "month", "今月"), Button.secondary(PERIOD + "last", "先月"),
                             Button.secondary(PERIOD + "week", "直近7日"), Button.secondary(PERIOD + "custom", "日付を指定")))
@@ -76,7 +78,7 @@ final class JournalInteractions {
                 throw new IllegalArgumentException("期間は YYYY-MM-DD〜YYYY-MM-DD で指定できます。");
             }
             var period = Period.parse(dates[0], dates[1], LocalDate.now(JST));
-            event.deferReply(true).queue(hook -> Thread.startVirtualThread(() -> showSpending(hook, period)));
+            event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
         } catch (IllegalArgumentException failure) {
             event.reply(failure.getMessage()).setEphemeral(true).queue();
         }
@@ -128,13 +130,13 @@ final class JournalInteractions {
         }
         if (id.startsWith(PERIOD)) {
             if (id.equals(PERIOD + "custom")) {
-                event.replyModal(Modal.create(PERIOD + "custom", "支出を確認する期間")
+                event.replyModal(Modal.create(PERIOD + "custom", "帳票の期間")
                         .addComponents(text("start", "開始日（例 12/1 または 2026-12-01）", true, 10),
                                 text("end", "終了日（当日までなら空欄）", false, 10)).build()).queue();
             } else {
                 try {
                     Period period = Period.preset(id.substring(PERIOD.length()), LocalDate.now(JST));
-                    event.deferReply(true).queue(hook -> Thread.startVirtualThread(() -> showSpending(hook, period)));
+                    event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
                 } catch (IllegalArgumentException failure) {
                     event.reply(failure.getMessage()).setEphemeral(true).queue();
                 }
@@ -183,7 +185,7 @@ final class JournalInteractions {
         try {
             if (id.equals(PERIOD + "custom")) {
                 var period = Period.parse(value(event, "start"), value(event, "end"), LocalDate.now(JST));
-                event.deferReply(true).queue(hook -> Thread.startVirtualThread(() -> showSpending(hook, period)));
+                event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
             } else if (id.equals(OPENING)) {
                 String account = value(event, "account");
                 LocalDate date = Period.date(value(event, "date"), LocalDate.now(JST));
@@ -298,25 +300,41 @@ final class JournalInteractions {
         }
     }
 
-    private void showSpending(InteractionHook hook, Period period) {
+    private void showView(InteractionHook hook, Period period) {
+        boolean published = false;
         try {
-            JournalSpending spending = journal.spending(linked(), period.start(), period.end());
-            String header = period.start() + " 〜 " + period.end() + "\n支出合計 " + yen(spending.total());
-            StringBuilder text = new StringBuilder(header);
-            spending.lines().forEach(line -> text.append('\n').append(line.name()).append("  ").append(yen(line.amount())));
-            if (text.length() <= 1950) {
-                respond(hook, text.toString());
-            } else {
-                hook.editOriginal(header + "\n費目別内訳を添付しました。")
-                        .setFiles(FileUpload.fromData(text.toString().getBytes(StandardCharsets.UTF_8), "支出内訳.txt"))
-                        .queue();
+            LocalDate today = LocalDate.now(JST);
+            String book = linked();
+            var scheduled = plans.linkedPlans();
+            if (!book.equals(scheduled.spreadsheetId())) {
+                throw new IllegalArgumentException("連携先が変わりました。コマンドを実行し直してください。");
             }
+            var report = journal.report(book, period.start(), period.end(), today);
+            var messages = ViewSchedule.messages(today, report.cashToday(), scheduled.plans().values());
+            var trend = ViewReportImages.trend(report, period);
+            var balance = ViewReportImages.balance(report, period);
+            hook.editOriginal(messages.getFirst()).setAllowedMentions(List.of())
+                    .setFiles(upload(trend.getFirst()), upload(balance.getFirst())).complete();
+            published = true;
+            for (String message : messages.subList(1, messages.size())) {
+                hook.sendMessage(message).setAllowedMentions(List.of()).complete();
+            }
+            Stream.concat(trend.stream().skip(1), balance.stream().skip(1))
+                    .forEachOrdered(image -> hook.sendFiles(upload(image)).complete());
         } catch (IOException | RuntimeException failure) {
-            respond(hook, message(failure));
+            if (published) {
+                hook.sendMessage("予定または帳票の続きの送信に失敗しました。").queue();
+            } else {
+                respond(hook, message(failure));
+            }
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             respond(hook, UNAVAILABLE);
         }
+    }
+
+    private static FileUpload upload(ViewReportImages.Image image) {
+        return FileUpload.fromData(image.png(), image.filename());
     }
 
     private String linked() throws IOException {
@@ -337,7 +355,7 @@ final class JournalInteractions {
         return accounts.stream().filter(account -> account.id().equals(id)).map(MasterAccount::name).findFirst().orElse(id);
     }
 
-    private static String yen(Number amount) {
+    static String yen(Number amount) {
         return NumberFormat.getIntegerInstance(Locale.JAPAN).format(amount) + " 円";
     }
 

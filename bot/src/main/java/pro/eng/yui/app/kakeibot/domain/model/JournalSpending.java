@@ -18,17 +18,10 @@ public record JournalSpending(BigInteger total, List<Line> lines) {
                 .filter(account -> account.kind().classification() == Classification.EXPENSE)
                 .collect(Collectors.toMap(MasterAccount::id, Function.identity()));
         Map<String, BigInteger> totals = new HashMap<>();
-        for (JournalEntry entry : entries.values()) {
-            if (!expenses.containsKey(entry.debit()) || entry.id().startsWith("TRN-")
-                    && entries.containsKey("FIX-" + entry.id().substring(4))) {
-                continue;
-            }
-            JournalEntry original = entry.id().startsWith("FIX-")
-                    ? entries.getOrDefault("TRN-" + entry.id().substring(4), entry) : entry;
-            if (!original.date().isBefore(start) && !original.date().isAfter(end)) {
-                totals.merge(entry.debit(), BigInteger.valueOf(entry.amount()), BigInteger::add);
-            }
-        }
+        JournalEntry.effective(entries)
+                .filter(entry -> expenses.containsKey(entry.debit()))
+                .filter(entry -> !entry.date().isBefore(start) && !entry.date().isAfter(end))
+                .forEach(entry -> totals.merge(entry.debit(), BigInteger.valueOf(entry.amount()), BigInteger::add));
         var lines = totals.entrySet().stream()
                 .map(line -> new Line(line.getKey(), expenses.get(line.getKey()).name(), line.getValue()))
                 .sorted(Comparator.comparing(Line::amount).reversed().thenComparing(Line::name).thenComparing(Line::id))
