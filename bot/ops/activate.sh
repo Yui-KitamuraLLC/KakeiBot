@@ -3,8 +3,14 @@ set -euo pipefail
 
 mode=${1:?missing mode}
 release_id=${2:?missing release ID}
-[[ $mode == deploy || $mode == register-commands ]]
-[[ $release_id =~ ^[a-f0-9]{40}-[0-9]+-[0-9]+$ ]]
+if [[ $mode != deploy && $mode != register-commands ]]; then
+  echo 'Invalid deployment mode.' >&2
+  exit 1
+fi
+if [[ ! $release_id =~ ^([a-f0-9]{40}|[a-f0-9]{64})-[0-9]+-[0-9]+$ ]]; then
+  echo 'Invalid release ID: expected a Git object ID, run ID, and run attempt.' >&2
+  exit 1
+fi
 
 as_root() {
   if [[ $(id -u) -eq 0 ]]; then
@@ -22,8 +28,14 @@ sha256sum --check SHA256SUMS
 test "$(cat REVISION)" = "${release_id%%-*}"
 chmod 0755 "$release"
 chmod 0644 kakeibot.jar
-as_root test -s /etc/kakeibot.env
-test -x /usr/bin/java
+if ! as_root test -s /etc/kakeibot.env; then
+  echo 'VPS configuration missing: /etc/kakeibot.env must exist and be nonempty.' >&2
+  exit 1
+fi
+if [[ ! -x /usr/bin/java ]]; then
+  echo 'VPS Java missing: /usr/bin/java must provide Java 21 or newer.' >&2
+  exit 1
+fi
 
 if [[ $mode == register-commands ]]; then
   as_root systemd-run --quiet --wait --collect --pipe \
