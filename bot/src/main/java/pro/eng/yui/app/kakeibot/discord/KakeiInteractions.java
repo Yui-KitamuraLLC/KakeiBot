@@ -88,7 +88,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         String command = event.getSubcommandName();
         if ("plan".equals(event.getSubcommandGroup()) && mayUse(event.getUser().getId())) {
-            String error = validateDates(event.getOption("date"), event.getOption("period"));
+            String error = validateDates(null, event.getOption("period"));
             if (error == null) {
                 error = validatePlan(event);
             }
@@ -233,6 +233,14 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
+        if (action.startsWith(PlanInteractions.OPEN_EDIT)) {
+            if (mayUse(event.getUser().getId())) {
+                plans.openEdit(event);
+            } else {
+                event.reply("家計ぼっとの利用が許可されていません。").setEphemeral(true).queue();
+            }
+            return;
+        }
         if (action.startsWith(PlanInteractions.REMOVE) || action.startsWith(PlanInteractions.CANCEL)) {
             if (mayUse(event.getUser().getId())) {
                 plans.remove(event);
@@ -588,8 +596,8 @@ public final class KakeiInteractions extends ListenerAdapter {
             }
         }
         if ("list".equals(event.getSubcommandName())
-                && (incoming ? event.getOption("state") != null : category || event.getOption("period") != null)) {
-            return "入金予定は期間・収入科目、支払予定は支払状態で絞り込めます。";
+                && (incoming ? event.getOption("state") != null : category)) {
+            return "収入科目は入金予定、支払状態は支払予定の絞り込みに使えます。";
         }
         if ("status".equals(event.getSubcommandName()) && incoming) {
             return "支払状態を変更できるのは支払予定だけです。";

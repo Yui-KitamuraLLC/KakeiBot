@@ -3,12 +3,16 @@ package pro.eng.yui.app.kakeibot.discord;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
@@ -33,9 +37,11 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Details;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Type;
+import pro.eng.yui.app.kakeibot.domain.model.PlanDate;
 
 final class PlanInteractions {
     static final String EDIT = "plan:edit:";
+    static final String OPEN_EDIT = "plan:open-edit:";
     static final String REMOVE = "plan:remove:";
     static final String CANCEL = "plan:cancel:";
     private static final String UNAVAILABLE = "予定を処理できませんでした。保存先とスプレッドシートの接続を確認してください。";
@@ -44,6 +50,7 @@ final class PlanInteractions {
     private final PlanStore store;
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets sheets;
+    private final Map<String, PendingEdit> pendingEdits = new ConcurrentHashMap<>();
 
     PlanInteractions(PlanStore store, SpreadsheetConfig spreadsheet, GoogleSheets sheets) {
         this.store = store;
@@ -56,57 +63,85 @@ final class PlanInteractions {
         String id = option(event, "id");
         switch (event.getSubcommandName()) {
             case "add" -> defer(event, () -> {
-                Details details = details(type, option(event, "date"),
+                String spreadsheetId = spreadsheet.currentId();
+                Details details = details(spreadsheetId, type, option(event, "date"),
                         event.getOption("static", false, OptionMapping::getAsBoolean),
                         option(event, "title"), option(event, "category"),
                         Long.toString(event.getOption("amount", 0L, OptionMapping::getAsLong)), option(event, "memo"), null);
-                Plan plan = store.add(new Plan("P-" + event.getId(), type, details));
-                return "予定を登録しました。\n" + describe(plan);
+                LocalDate today = today();
+                String startsOn = PlanDate.parse(details.date()).once() == null ? today.toString() : "";
+                Plan plan = store.add(spreadsheetId, new Plan("P-" + event.getId(), type, details, startsOn));
+                return "予定を登録しました。\n" + describe(plan, plan.nextDay(today));
             });
             case "list" -> event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> list(event, type, hook)));
             case "status" -> defer(event, () -> {
                 boolean paid = event.getOption("paid", false, OptionMapping::getAsBoolean);
-                Plan plan = store.update(id, type, null, current -> current.paid() == paid ? current : current.setPaid(paid));
-                return "支払状態を保存しました。\n" + describe(plan);
+                String date = option(event, "date");
+                LocalDate requested = date.isEmpty() ? null : KakeiInteractions.parseDate(date);
+                LocalDate today = today();
+                Plan plan = store.update(id, type, null, current ->
+                        current.setPaid(requested == null ? current.nextDay(today) : requested, paid));
+                return "支払状態を保存しました。\n" + describe(plan, requested == null ? plan.nextDay(today) : requested);
             });
-            case "edit", "remove" -> {
-                try {
-                    Plan plan = store.snapshot().plans().get(id);
-                    if (plan == null || plan.type() != type) {
-                        event.reply(NOT_FOUND).queue();
-                    } else if ("edit".equals(event.getSubcommandName())) {
-                        event.replyModal(editForm(plan)).queue();
-                    } else {
-                        String owner = event.getUser().getId();
-                        event.reply("この予定を削除しますか？\n" + describe(plan)).setAllowedMentions(List.of())
-                                .addComponents(ActionRow.of(Button.danger(REMOVE + owner + ":" + key(plan), "削除する"),
-                                        Button.secondary(CANCEL + owner, "キャンセル"))).queue();
-                    }
-                } catch (IOException failure) {
-                    event.reply(UNAVAILABLE).queue();
-                }
-            }
+            case "edit", "remove" -> event.deferReply(false).queue(hook ->
+                    Thread.startVirtualThread(() -> prepareChange(event, type, id, hook)));
             default -> event.reply("予定の操作を指定してください。").queue();
         }
+    }
+
+    private void prepareChange(SlashCommandInteractionEvent event, Type type, String id, InteractionHook hook) {
+        String owner = event.getUser().getId();
+        var action = hook.editOriginal(NOT_FOUND).setAllowedMentions(List.of());
+        String message = result(() -> {
+            Plan plan = store.linkedPlans().plans().get(id);
+            if (plan == null || plan.type() != type) {
+                return NOT_FOUND;
+            }
+            if ("edit".equals(event.getSubcommandName())) {
+                Instant now = Instant.now();
+                pendingEdits.entrySet().removeIf(entry -> !now.isBefore(entry.getValue().expiresAt()));
+                String token = event.getId();
+                pendingEdits.put(owner, new PendingEdit(token, plan, now.plusSeconds(600)));
+                action.setComponents(ActionRow.of(Button.primary(OPEN_EDIT + token, "編集画面を開く")));
+                return "編集する予定\n" + describe(plan, plan.nextDay(today()));
+            }
+            action.setComponents(ActionRow.of(Button.danger(REMOVE + owner + ":" + key(plan), "削除する"),
+                    Button.secondary(CANCEL + owner, "キャンセル")));
+            return (plan.recurring() ? "この繰り返し予定をすべて削除しますか？\n" : "この予定を削除しますか？\n")
+                    + describe(plan, plan.nextDay(today()));
+        });
+        action.setContent(message).queue();
+    }
+
+    void openEdit(ButtonInteractionEvent event) {
+        String owner = event.getUser().getId();
+        String token = event.getComponentId().substring(OPEN_EDIT.length());
+        PendingEdit pending = pendingEdits.get(owner);
+        if (pending == null || !pending.token().equals(token) || !Instant.now().isBefore(pending.expiresAt())
+                || !pendingEdits.remove(owner, pending)) {
+            event.reply("編集画面を開けませんでした。編集コマンドを実行し直してください。").setEphemeral(true).queue();
+            return;
+        }
+        event.replyModal(editForm(pending.plan())).queue();
     }
 
     private void list(SlashCommandInteractionEvent event, Type type, InteractionHook hook) {
         String text = result(() -> {
             String period = option(event, "period");
             String[] dates = period.split("[〜～]", -1);
-            LocalDate from = period.isEmpty() ? LocalDate.MIN : KakeiInteractions.parseDate(dates[0]);
-            LocalDate through = period.isEmpty() ? LocalDate.MAX : KakeiInteractions.parseDate(dates[1]);
+            LocalDate from = period.isEmpty() ? today() : KakeiInteractions.parseDate(dates[0]);
+            LocalDate through = period.isEmpty() ? null : KakeiInteractions.parseDate(dates[1]);
             String category = option(event, "category");
             String state = option(event, "state");
-            String plans = store.snapshot().plans().values().stream()
+            String plans = store.linkedPlans().plans().values().stream()
                     .filter(plan -> plan.type() == type)
-                    .filter(plan -> type == Type.IN
-                            ? (category.isEmpty() || category.equals(plan.details().category())
-                                    || category.equals(plan.details().categoryName()))
-                                    && !plan.day().isBefore(from) && !plan.day().isAfter(through)
-                            : "all".equals(state) || plan.paid() == "paid".equals(state))
-                    .sorted(Comparator.comparing(Plan::day).thenComparing(Plan::id))
-                    .map(PlanInteractions::describe).collect(Collectors.joining("\n\n"));
+                    .filter(plan -> category.isEmpty() || category.equals(plan.details().category())
+                            || category.equals(plan.details().categoryName()))
+                    .flatMap(plan -> occurrences(plan, from, through))
+                    .filter(occurrence -> type == Type.IN || "all".equals(state)
+                            || occurrence.plan().paidOn(occurrence.date()) == "paid".equals(state))
+                    .sorted(Comparator.comparing(Occurrence::date).thenComparing(occurrence -> occurrence.plan().id()))
+                    .map(occurrence -> describe(occurrence.plan(), occurrence.date())).collect(Collectors.joining("\n\n"));
             return plans.isEmpty() ? "該当する予定はありません。" : plans;
         });
         if (text.length() <= 2000) {
@@ -117,10 +152,23 @@ final class PlanInteractions {
         }
     }
 
+    static Stream<Occurrence> occurrences(Plan plan, LocalDate from, LocalDate through) {
+        LocalDate date = plan.nextDay(from);
+        if (through == null) {
+            return Stream.of(new Occurrence(plan, date));
+        }
+        if (!plan.recurring()) {
+            return date.isBefore(from) || date.isAfter(through) ? Stream.empty() : Stream.of(new Occurrence(plan, date));
+        }
+        return Stream.iterate(date, day -> !day.isAfter(through), day -> plan.nextDay(day.plusDays(1)))
+                .map(day -> new Occurrence(plan, day));
+    }
+
     private static Modal editForm(Plan plan) {
         Details details = plan.details();
         var modal = Modal.create(EDIT + key(plan), plan.type() == Type.IN ? "入金予定を編集" : "支払予定を編集")
-                .addComponents(input("date", "入力日（YYYY-MM-DD）", details.date(), 10, true, TextInputStyle.SHORT),
+                .addComponents(input("date", "日付指定（例 YYYY-MM-DD、毎月25日、月末）", details.date(), 12, true,
+                                TextInputStyle.SHORT),
                         Label.of("土日でも入力日を使う", Checkbox.of("static", details.fixedDate())));
         if (plan.type() == Type.OUT) {
             modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT));
@@ -144,16 +192,18 @@ final class PlanInteractions {
         String[] key = event.getModalId().substring(EDIT.length()).split(":", -1);
         Type type = Type.valueOf(key[0]);
         defer(event, () -> {
-            Plan current = store.snapshot().plans().get(key[1]);
+            var snapshot = store.linkedPlans();
+            Plan current = snapshot.plans().get(key[1]);
             if (current == null || current.type() != type) {
                 return NOT_FOUND;
             }
             var fixed = event.getValue("static");
-            Details details = details(type, field(event, "date"), fixed != null && fixed.getAsBoolean(),
+            Details details = details(snapshot.spreadsheetId(), type, field(event, "date"), fixed != null && fixed.getAsBoolean(),
                     field(event, "title"), field(event, "category"), field(event, "amount"), field(event, "memo"),
                     current.details());
-            Plan plan = store.update(key[1], type, key[2], old -> old.edit(details));
-            return "予定を更新しました。\n" + describe(plan);
+            LocalDate today = today();
+            Plan plan = store.update(snapshot.spreadsheetId(), key[1], type, key[2], old -> old.edit(details, today));
+            return "予定を更新しました。\n" + describe(plan, plan.nextDay(today));
         });
     }
 
@@ -174,14 +224,14 @@ final class PlanInteractions {
         }));
     }
 
-    private Details details(Type type, String date, boolean fixedDate, String title, String category, String amount,
+    private Details details(String spreadsheetId, Type type, String date, boolean fixedDate, String title, String category, String amount,
                             String memo, Details previous) throws IOException, InterruptedException {
-        String day = KakeiInteractions.parseDate(date).toString();
+        PlanDate.parse(date);
         if (type == Type.OUT) {
             if (title.isEmpty() || title.length() > 120 || title.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("支払内容を120文字以内で入力してください。");
             }
-            return new Details(day, fixedDate, title, "", "", 0, "");
+            return new Details(date, fixedDate, title, "", "", 0, "");
         }
         long yen = amount.matches("[0-9]{1,15}") ? Long.parseLong(amount) : 0;
         if (yen < 1 || yen > JournalSubmission.MAX_AMOUNT) {
@@ -191,9 +241,8 @@ final class PlanInteractions {
             throw new IllegalArgumentException("メモを500文字以内で入力してください。");
         }
         if (previous != null && previous.category().equals(category)) {
-            return new Details(day, fixedDate, "", category, previous.categoryName(), yen, memo);
+            return new Details(date, fixedDate, "", category, previous.categoryName(), yen, memo);
         }
-        String spreadsheetId = spreadsheet.currentId();
         if (spreadsheetId.isEmpty()) {
             throw new IllegalArgumentException("先にスプレッドシートの連携先を設定してください。");
         }
@@ -207,21 +256,30 @@ final class PlanInteractions {
             }
             selected = names.getFirst();
         }
-        return new Details(day, fixedDate, "", selected.id(), selected.name(), yen, memo);
+        return new Details(date, fixedDate, "", selected.id(), selected.name(), yen, memo);
     }
 
-    static String describe(Plan plan) {
+    static String describe(Plan plan, LocalDate date) {
         Details details = plan.details();
-        String effectiveDate = plan.day().toString();
+        String effectiveDate = date.toString();
         String summary = plan.id() + " ｜ " + effectiveDate
-                + (effectiveDate.equals(details.date()) ? "" : "（入力日 " + details.date() + "）") + " ｜ ";
+                + (plan.recurring() ? "（" + details.date() + "）"
+                        : effectiveDate.equals(details.date()) ? "" : "（入力日 " + details.date() + "）") + " ｜ ";
         if (plan.type() == Type.OUT) {
-            return summary + (plan.paid() ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title());
+            return summary + (plan.paidOn(date) ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title());
         }
         return summary + MarkdownSanitizer.escape(details.categoryName()) + " ｜ "
                 + NumberFormat.getIntegerInstance(Locale.JAPAN).format(details.amount()) + " 円"
                 + (details.memo().isEmpty() ? "" : "\nメモ " + MarkdownSanitizer.escape(details.memo()));
     }
+
+    private static LocalDate today() {
+        return LocalDate.now(PlanAlerts.JST);
+    }
+
+    private record PendingEdit(String token, Plan plan, Instant expiresAt) {}
+
+    record Occurrence(Plan plan, LocalDate date) {}
 
     private static String key(Plan plan) {
         return plan.type() + ":" + plan.id() + ":" + plan.revision();

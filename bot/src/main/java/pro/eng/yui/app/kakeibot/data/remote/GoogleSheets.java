@@ -208,7 +208,7 @@ public final class GoogleSheets {
         }
     }
 
-    private Map<String, SpreadsheetReports.Tab> readTabs(String spreadsheet, String token)
+    Map<String, SpreadsheetReports.Tab> readTabs(String spreadsheet, String token)
             throws IOException, InterruptedException {
         DataArray metadata = read(spreadsheet
                 + "?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",

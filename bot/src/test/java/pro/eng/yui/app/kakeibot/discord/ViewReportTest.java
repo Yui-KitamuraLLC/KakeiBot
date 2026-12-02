@@ -77,6 +77,18 @@ final class ViewReportTest {
     }
 
     @Test
+    void scheduleShowsAllRecurringOccurrencesAndTheirOwnPaymentStatuses() {
+        var monthly = new Plan("monthly", Plan.Type.OUT,
+                new Plan.Details("毎月2日", true, "家賃", "", "", 0, ""), TODAY.toString()).setPaid(TODAY, true);
+        String message = ViewSchedule.messages(TODAY, BigInteger.valueOf(1000), List.of(monthly)).getFirst();
+
+        assertTrue(message.contains("2026-12-02（毎月2日） ｜ 支払済み"));
+        assertTrue(message.contains("2026-12-02 の現預金見込み  1,000 円"));
+        assertTrue(message.contains("2027-01-02（毎月2日） ｜ 未払い"));
+        assertTrue(message.contains("2027-01-02 の現預金見込み  算出不可"));
+    }
+
+    @Test
     void emptyAndPagedReportsProduceReadablePngFiles() throws Exception {
         var balances = IntStream.range(0, 30).mapToObj(index -> new JournalReport.Balance(
                 new MasterAccount("BANK" + index, "長い口座名".repeat(12) + index, MasterAccount.Kind.DEPOSIT, true),

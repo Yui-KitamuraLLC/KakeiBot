@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -94,9 +95,69 @@ class PlanAlertsTest {
         assertTrue(store.snapshot().plans().isEmpty());
     }
 
+    @Test
+    void recurringPaymentAndAlertStateAreKeptPerDeadline() throws Exception {
+        var store = new PlanStore(directory);
+        store.saveAlerts(new AlertSettings(true, "101", "102", 0, "09:00"));
+        LocalDate january = LocalDate.parse("2027-01-15");
+        LocalDate february = LocalDate.parse("2027-02-15");
+        LocalDate march = LocalDate.parse("2027-03-15");
+        store.add(new Plan("recurring", Type.OUT, details("毎月15日", true), "2027-01-01")
+                .setPaid(january, true));
+        List<String> posted = new ArrayList<>();
+
+        alertsAt(store, "2027-01-15T00:00:00Z", posted).check();
+        assertTrue(posted.isEmpty());
+        alertsAt(store, "2027-02-15T00:00:00Z", posted).check();
+        var restarted = new PlanStore(directory);
+        alertsAt(restarted, "2027-02-16T00:00:00Z", posted).check();
+        assertEquals(1, posted.size());
+        alertsAt(restarted, "2027-03-15T00:00:00Z", posted).check();
+        assertEquals(2, posted.size());
+
+        var plan = restarted.snapshot().plans().get("recurring");
+        assertTrue(plan.paidOn(january));
+        assertFalse(plan.paidOn(february));
+        assertTrue(plan.alertedOn(february));
+        assertTrue(plan.alertedOn(march));
+    }
+
+    @Test
+    void recurringDaysHandleShortMonthsParityAndWeekendCarry() {
+        var endOfMonth = new Plan("month-end", Type.OUT, details("月末", true), "2024-01-01");
+        var even = new Plan("even", Type.OUT, details("偶数月31日", false), "2026-01-01");
+        var odd = new Plan("odd", Type.IN, details("奇数月1日", false), "2026-01-01");
+        assertEquals(LocalDate.parse("2024-02-29"), endOfMonth.nextDay(LocalDate.parse("2024-02-01")));
+        assertEquals(LocalDate.parse("2025-02-28"), endOfMonth.nextDay(LocalDate.parse("2025-02-01")));
+        assertEquals(LocalDate.parse("2026-03-02"), even.nextDay(LocalDate.parse("2026-03-01")));
+        assertEquals(LocalDate.parse("2026-03-02"), even.latestDay(LocalDate.parse("2026-03-02")));
+        assertEquals(LocalDate.parse("2027-04-30"), odd.nextDay(LocalDate.parse("2027-04-01")));
+        assertEquals(LocalDate.parse("2027-04-30"), odd.latestDay(LocalDate.parse("2027-04-30")));
+        assertThrows(IllegalArgumentException.class, () -> even.setPaid(LocalDate.parse("2026-02-28"), true));
+    }
+
+    @Test
+    void readsSingleDatesAndStateFromTheOldJsonFormat() throws Exception {
+        Files.writeString(directory.resolve("plans.json"), """
+                {"plans":{"P-old":{"id":"P-old","type":"OUT",
+                  "details":{"date":"2026-12-19","fixedDate":false,"title":"電気代",
+                    "category":"","categoryName":"","amount":0,"memo":""},
+                  "paid":true,"alerted":true,"revision":"old-revision"}},
+                  "alerts":{"enabled":true,"channelId":"101","userId":"102","daysBefore":0,"time":"09:00"}}
+                """);
+        var snapshot = new PlanStore(directory).snapshot();
+        var plan = snapshot.plans().get("P-old");
+        assertFalse(plan.recurring());
+        assertEquals(LocalDate.parse("2026-12-21"), plan.day());
+        assertTrue(plan.paid());
+        assertTrue(plan.alerted());
+        assertEquals("old-revision", plan.revision());
+        assertEquals(new AlertSettings(true, "101", "102", 0, "09:00"), snapshot.alerts());
+    }
+
     private static PlanAlerts alertsAt(PlanStore store, String instant, List<String> posted) {
         return new PlanAlerts(store, clockAt(instant), "102"::equals, (settings, plan) ->
-                posted.add(settings.channelId() + ":" + settings.userId() + ":" + plan.id()));
+                posted.add(settings.channelId() + ":" + settings.userId() + ":" + plan.plan().id()));
     }
 
     private static Clock clockAt(String instant) {

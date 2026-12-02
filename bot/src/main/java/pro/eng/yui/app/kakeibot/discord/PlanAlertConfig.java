@@ -41,7 +41,7 @@ final class PlanAlertConfig {
             return;
         }
         try {
-            AlertSettings settings = store.snapshot().alerts();
+            AlertSettings settings = store.alertSettings();
             var channels = EntitySelectMenu.create("channel", SelectTarget.CHANNEL)
                     .setChannelTypes(ChannelType.TEXT).setRequired(false);
             var users = EntitySelectMenu.create("user", SelectTarget.USER).setRequired(false);
@@ -75,7 +75,7 @@ final class PlanAlertConfig {
     private String saveSettings(ModalInteractionEvent event, boolean enabled) {
         try {
             if (!enabled) {
-                var current = store.snapshot().alerts();
+                var current = store.alertSettings();
                 store.saveAlerts(new AlertSettings(false, current.channelId(), current.userId(),
                         current.daysBefore(), current.time()));
                 return "支払期限の通知を無効にしました。";

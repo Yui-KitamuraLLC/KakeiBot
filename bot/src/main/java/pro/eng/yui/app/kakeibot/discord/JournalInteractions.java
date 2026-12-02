@@ -304,8 +304,13 @@ final class JournalInteractions {
         boolean published = false;
         try {
             LocalDate today = LocalDate.now(JST);
-            var report = journal.report(linked(), period.start(), period.end(), today);
-            var messages = ViewSchedule.messages(today, report.cashToday(), plans.snapshot().plans().values());
+            String book = linked();
+            var scheduled = plans.linkedPlans();
+            if (!book.equals(scheduled.spreadsheetId())) {
+                throw new IllegalArgumentException("連携先が変わりました。コマンドを実行し直してください。");
+            }
+            var report = journal.report(book, period.start(), period.end(), today);
+            var messages = ViewSchedule.messages(today, report.cashToday(), scheduled.plans().values());
             var trend = ViewReportImages.trend(report, period);
             var balance = ViewReportImages.balance(report, period);
             hook.editOriginal(messages.getFirst()).setAllowedMentions(List.of())

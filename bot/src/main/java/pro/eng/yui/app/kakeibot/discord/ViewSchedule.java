@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+import pro.eng.yui.app.kakeibot.discord.PlanInteractions.Occurrence;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
 
 final class ViewSchedule {
@@ -18,9 +19,10 @@ final class ViewSchedule {
 
     static List<String> messages(LocalDate today, BigInteger cashToday, Collection<Plan> plans) {
         LocalDate through = today.plusMonths(1);
-        var byDay = plans.stream().filter(plan -> !plan.day().isBefore(today) && !plan.day().isAfter(through))
-                .sorted(Comparator.comparing(Plan::id))
-                .collect(Collectors.groupingBy(Plan::day, TreeMap::new, Collectors.toList()));
+        var byDay = plans.stream()
+                .flatMap(plan -> PlanInteractions.occurrences(plan, today, through))
+                .sorted(Comparator.comparing(occurrence -> occurrence.plan().id()))
+                .collect(Collectors.groupingBy(Occurrence::date, TreeMap::new, Collectors.toList()));
         var lines = new ArrayList<String>();
         lines.add("**今後1か月の予定**  " + today + " 〜 " + through);
         lines.add("現金・預金の合計（当日の記帳分まで） " + JournalInteractions.yen(cashToday));
@@ -31,12 +33,13 @@ final class ViewSchedule {
             boolean unknownPayment = false;
             for (var day : byDay.entrySet()) {
                 lines.add("");
-                for (Plan plan : day.getValue()) {
+                for (Occurrence occurrence : day.getValue()) {
+                    Plan plan = occurrence.plan();
                     boolean incoming = plan.type() == Plan.Type.IN;
-                    lines.add((incoming ? "入金予定  " : "支払予定  ") + PlanInteractions.describe(plan));
+                    lines.add((incoming ? "入金予定  " : "支払予定  ") + PlanInteractions.describe(plan, occurrence.date()));
                     if (incoming) {
                         projected = projected.add(BigInteger.valueOf(plan.details().amount()));
-                    } else if (!plan.paid()) {
+                    } else if (!plan.paidOn(occurrence.date())) {
                         unknownPayment = true;
                     }
                 }
