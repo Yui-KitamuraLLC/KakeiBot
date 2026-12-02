@@ -44,6 +44,7 @@ final class JournalInteractions {
     private static final String CLEAR_MEMO = "（削除）";
     private static final String EXPIRED = "この確認画面は期限切れです。コマンドから開き直してください。";
     private static final String UNAVAILABLE = "仕訳帳を確認できません。連携先の設定と Bot の権限を確認してください。";
+    private static final String LOADING_REPORT = "帳票を作成しています。";
     private static final ZoneId JST = ZoneId.of("Asia/Tokyo");
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets sheets;
@@ -132,11 +133,13 @@ final class JournalInteractions {
             if (id.equals(PERIOD + "custom")) {
                 event.replyModal(Modal.create(PERIOD + "custom", "帳票の期間")
                         .addComponents(text("start", "開始日（例 12/1 または 2026-12-01）", true, 10),
-                                text("end", "終了日（当日までなら空欄）", false, 10)).build()).queue();
+                                text("end", "終了日（当日までなら空欄）", false, 10)).build())
+                        .queue(ignored -> event.getMessage().editMessageComponents(List.of()).queue());
             } else {
                 try {
                     Period period = Period.preset(id.substring(PERIOD.length()), LocalDate.now(JST));
-                    event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                    event.editMessage(LOADING_REPORT).setComponents(List.of())
+                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
                 } catch (IllegalArgumentException failure) {
                     event.reply(failure.getMessage()).setEphemeral(true).queue();
                 }
@@ -185,7 +188,12 @@ final class JournalInteractions {
         try {
             if (id.equals(PERIOD + "custom")) {
                 var period = Period.parse(value(event, "start"), value(event, "end"), LocalDate.now(JST));
-                event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                if (event.getMessage() != null) {
+                    event.editMessage(LOADING_REPORT).setComponents(List.of())
+                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                } else {
+                    event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                }
             } else if (id.equals(OPENING)) {
                 String account = value(event, "account");
                 LocalDate date = Period.date(value(event, "date"), LocalDate.now(JST));
