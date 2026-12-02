@@ -63,7 +63,7 @@ final class ViewReportTest {
         var plans = List.of(
                 plan("past", Plan.Type.IN, "2026-12-01", 900),
                 plan("weekend", Plan.Type.IN, "2026-12-05", 200),
-                plan("paid", Plan.Type.OUT, "2026-12-05", 0).setPaid(true),
+                plan("paid", Plan.Type.OUT, "2026-12-05", 300).setPaid(true),
                 plan("unpaid", Plan.Type.OUT, "2026-12-09", 0),
                 plan("last", Plan.Type.IN, "2027-01-02", 100, true),
                 plan("later", Plan.Type.IN, "2027-01-03", 900, true));
@@ -74,6 +74,20 @@ final class ViewReportTest {
         assertTrue(message.contains("2027-01-02 の現預金見込み  算出不可"));
         assertFalse(message.contains("past"));
         assertFalse(message.contains("later"));
+    }
+
+    @Test
+    void scheduleSubtractsRegisteredPaymentsAndAddsRecurringIncome() {
+        var payment = new Plan("payment", Plan.Type.OUT,
+                new Plan.Details("2026-12-04", false, "クレカ引落し", "", "", 40_448, ""));
+        var pension = new Plan("pension", Plan.Type.IN,
+                new Plan.Details("偶数月15日", false, "", "PENSION", "年金", 152_456, ""), TODAY.toString());
+
+        String message = ViewSchedule.messages(TODAY, BigInteger.valueOf(100_000), List.of(payment, pension))
+                .getFirst();
+
+        assertTrue(message.contains("2026-12-04 の現預金見込み  59,552 円"));
+        assertTrue(message.contains("2026-12-15 の現預金見込み  212,008 円"));
     }
 
     @Test

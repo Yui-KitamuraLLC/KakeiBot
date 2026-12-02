@@ -36,11 +36,16 @@ final class ViewSchedule {
                 for (Occurrence occurrence : day.getValue()) {
                     Plan plan = occurrence.plan();
                     boolean incoming = plan.type() == Plan.Type.IN;
+                    long amount = plan.details().amount();
                     lines.add((incoming ? "入金予定  " : "支払予定  ") + PlanInteractions.describe(plan, occurrence.date()));
                     if (incoming) {
-                        projected = projected.add(BigInteger.valueOf(plan.details().amount()));
+                        projected = projected.add(BigInteger.valueOf(amount));
                     } else if (!plan.paidOn(occurrence.date())) {
-                        unknownPayment = true;
+                        if (amount == 0) {
+                            unknownPayment = true;
+                        } else {
+                            projected = projected.subtract(BigInteger.valueOf(amount));
+                        }
                     }
                 }
                 lines.add(day.getKey() + " の現預金見込み  "
