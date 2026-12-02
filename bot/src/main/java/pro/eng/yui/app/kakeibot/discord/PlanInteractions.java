@@ -187,12 +187,12 @@ final class PlanInteractions {
                 .addComponents(input("date", "予定日", details.date(), 12, true, TextInputStyle.SHORT)
                                 .withDescription("例 YYYY-MM-DD、毎月25日、月末、偶数月15日、毎年4月15日、毎年2月末"),
                         Label.of("土日でも入力日を使う", Checkbox.of("static", details.fixedDate())));
+        Label amount = input("amount", "予定金額（円）", details.amount() == 0 ? "" : Long.toString(details.amount()),
+                15, type == Type.IN, TextInputStyle.SHORT);
         if (type == Type.OUT) {
-            modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT));
+            modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT), amount);
         } else {
-            modal.addComponents(category,
-                    input("amount", "予定金額（円）", details.amount() == 0 ? "" : Long.toString(details.amount()),
-                            15, true, TextInputStyle.SHORT),
+            modal.addComponents(category, amount,
                     input("memo", "メモ", details.memo(), 500, false, TextInputStyle.PARAGRAPH));
         }
         return modal.build();
@@ -266,15 +266,18 @@ final class PlanInteractions {
     private Details details(String spreadsheetId, Type type, String date, boolean fixedDate, String title, String category, String amount,
                             String memo, Details previous) throws IOException, InterruptedException {
         PlanDate.parse(date);
+        long yen = 0;
+        if (type == Type.IN || !amount.isEmpty()) {
+            yen = amount.matches("[0-9]{1,15}") ? Long.parseLong(amount) : 0;
+            if (yen < 1 || yen > JournalSubmission.MAX_AMOUNT) {
+                throw new IllegalArgumentException("予定金額は1円以上の整数を入力してください。");
+            }
+        }
         if (type == Type.OUT) {
             if (title.isEmpty() || title.length() > 120 || title.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("支払内容を120文字以内で入力してください。");
             }
-            return new Details(date, fixedDate, title, "", "", 0, "");
-        }
-        long yen = amount.matches("[0-9]{1,15}") ? Long.parseLong(amount) : 0;
-        if (yen < 1 || yen > JournalSubmission.MAX_AMOUNT) {
-            throw new IllegalArgumentException("予定金額は1円以上の整数を入力してください。");
+            return new Details(date, fixedDate, title, "", "", yen, "");
         }
         if (memo.length() > 500) {
             throw new IllegalArgumentException("メモを500文字以内で入力してください。");
@@ -304,11 +307,12 @@ final class PlanInteractions {
         String summary = plan.id() + " ｜ " + effectiveDate
                 + (plan.recurring() ? "（" + details.date() + "）"
                         : effectiveDate.equals(details.date()) ? "" : "（入力日 " + details.date() + "）") + " ｜ ";
+        String amount = " ｜ " + NumberFormat.getIntegerInstance(Locale.JAPAN).format(details.amount()) + " 円";
         if (plan.type() == Type.OUT) {
-            return summary + (plan.paidOn(date) ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title());
+            return summary + (plan.paidOn(date) ? "支払済み" : "未払い") + " ｜ " + MarkdownSanitizer.escape(details.title())
+                    + (details.amount() == 0 ? "" : amount);
         }
-        return summary + MarkdownSanitizer.escape(details.categoryName()) + " ｜ "
-                + NumberFormat.getIntegerInstance(Locale.JAPAN).format(details.amount()) + " 円"
+        return summary + MarkdownSanitizer.escape(details.categoryName()) + amount
                 + (details.memo().isEmpty() ? "" : "\nメモ " + MarkdownSanitizer.escape(details.memo()));
     }
 
