@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -46,6 +47,7 @@ import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
@@ -59,8 +61,9 @@ public final class KakeiInteractions extends ListenerAdapter {
     private static final String ADD_CATEGORY = "kakei:config:categories:add";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
     private static final String ADMIN_ONLY = "設定を開けるのは管理者だけです。";
+    private static final String USER_NOT_ALLOWED = "家計ぼっとの利用が許可されていません。";
     // Discord requires the initial response within three seconds, including the callback request.
-    private static final long AUTOCOMPLETE_TIMEOUT_MILLIS = 2600;
+    private static final long INTERACTION_LOAD_TIMEOUT_MILLIS = 2600;
 
     private final String administratorId;
     private final DiscordUsers allowedUsers;
@@ -88,7 +91,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal, planStore);
         this.receiptChannel = receiptChannel;
         this.receipts = new ReceiptInteractions(this::mayUse, receiptChannel::matches,
-                (user, request) -> registerTransaction(user, request, true));
+                (user, request) -> registerTransaction(user, request, true, null));
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
         this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
         this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);
@@ -116,9 +119,13 @@ public final class KakeiInteractions extends ListenerAdapter {
             }
             return;
         }
-        if (command != null && event.getSubcommandGroup() == null && Set.of("out", "in", "move").contains(command)
-                && mayUse(event.getUser().getId())) {
-            registerTransaction(event, JournalSubmission.Type.valueOf(command.toUpperCase(Locale.ROOT)));
+        Type transaction = TransactionForm.commandType(command);
+        if (event.getSubcommandGroup() == null && transaction != null) {
+            if (mayUse(event.getUser().getId())) {
+                openTransaction(event, transaction);
+            } else {
+                event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+            }
             return;
         }
         if (event.getSubcommandGroup() == null && ("view".equals(command) || "fix".equals(command))) {
@@ -203,35 +210,86 @@ public final class KakeiInteractions extends ListenerAdapter {
         }));
     }
 
-    private void registerTransaction(SlashCommandInteractionEvent event, JournalSubmission.Type type) {
-        JournalSubmission request;
-        String receiptMessage;
+    private void openTransaction(SlashCommandInteractionEvent event, Type type) {
+        String link = event.getOption("receipt", "", option -> option.getAsString().strip());
+        String messageId;
         try {
-            String date = optionalText(event, "date");
-            String receipt = optionalText(event, "receipt");
             String guild = event.isFromGuild() ? event.getGuild().getId() : "@me";
-            receiptMessage = receipt.isEmpty() ? "" : receiptMessageId(receipt, guild, event.getChannel().getId());
-            request = new JournalSubmission(discordOperationId(event.getId()), type,
-                    date.isEmpty() ? null : parseDate(date), event.getOption("amount", 0L, OptionMapping::getAsLong),
-                    optionalText(event, "category"), optionalText(event, "from"), optionalText(event, "to"), "",
-                    optionalText(event, "memo"), receipt);
-        } catch (DateTimeParseException failure) {
-            event.reply("日付は YYYY-MM-DD 形式で指定してください。").queue();
-            return;
+            messageId = link.isEmpty() ? "" : receiptMessageId(link, guild, event.getChannel().getId());
         } catch (IllegalArgumentException failure) {
-            event.reply(failure.getMessage()).queue();
+            event.reply(failure.getMessage()).setEphemeral(true).queue();
             return;
         }
+        openTransaction(event, type, messageId);
+    }
+
+    private <T extends IModalCallback & IReplyCallback> void openTransaction(T event, Type type, String receiptMessage) {
+        String book;
+        try {
+            book = spreadsheet.currentId();
+        } catch (IOException failure) {
+            event.reply("保存済みのスプレッドシート設定を読み込めませんでした。").setEphemeral(true).queue();
+            return;
+        }
+        if (book.isEmpty()) {
+            event.reply("先にスプレッドシートの連携先を設定してください。").setEphemeral(true).queue();
+            return;
+        }
+        var form = masterAccounts(book).thenApply(accounts -> TransactionForm.create(type, book, receiptMessage, accounts));
+        form.copy().completeOnTimeout(null, INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .whenComplete((modal, failure) -> {
+                    if (failure != null) {
+                        event.reply(transactionFormError(failure)).setEphemeral(true).queue();
+                    } else if (modal != null) {
+                        event.replyModal(modal).queue();
+                    } else {
+                        event.deferReply(true).queue(hook -> form.whenComplete((ready, loadFailure) -> {
+                            if (loadFailure != null) {
+                                hook.editOriginal(transactionFormError(loadFailure)).queue();
+                            } else {
+                                var button = Button.primary(TransactionForm.openId(type, receiptMessage), "登録フォームを開く");
+                                hook.editOriginal("科目と口座を読み込みました。")
+                                        .setComponents(ActionRow.of(button)).queue();
+                            }
+                        }));
+                    }
+                });
+    }
+
+    private static String transactionFormError(Throwable failure) {
+        Throwable cause = failure instanceof CompletionException ? failure.getCause() : failure;
+        return cause instanceof IllegalArgumentException ? cause.getMessage() : "登録フォームを開けませんでした。";
+    }
+
+    private void submitTransaction(ModalInteractionEvent event, Type type) {
         String userId = event.getUser().getId();
+        if (!mayUse(userId)) {
+            event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+            return;
+        }
+        String formId = event.getModalId();
+        String receiptMessage = TransactionForm.receiptMessage(formId);
+        JournalSubmission request;
+        try {
+            String guild = event.isFromGuild() ? event.getGuild().getId() : "@me";
+            String receiptLink = receiptMessage.isEmpty() ? "" : receiptLinkPrefix(guild, event.getChannel().getId()) + receiptMessage;
+            request = TransactionForm.submission(event, type, receiptLink);
+        } catch (DateTimeParseException failure) {
+            event.reply("日付は YYYY-MM-DD 形式で指定してください。").setEphemeral(true).queue();
+            return;
+        } catch (IllegalArgumentException failure) {
+            event.reply(failure.getMessage()).setEphemeral(true).queue();
+            return;
+        }
         event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
-            String error = verifyReceipt(event.getChannel(), receiptMessage);
-            String response = error == null ? registerTransaction(userId, request, false) : error;
+            String error = receiptMessage.isEmpty() ? null : verifyReceipt(event.getMessageChannel(), receiptMessage);
+            String response = error == null ? registerTransaction(userId, request, false, formId) : error;
             hook.editOriginal(response).setAllowedMentions(List.of()).queue();
         }));
     }
 
     static String receiptMessageId(String link, String guildId, String channelId) {
-        String prefix = "https://discord.com/channels/" + guildId + "/" + channelId + "/";
+        String prefix = receiptLinkPrefix(guildId, channelId);
         String messageId = link.startsWith(prefix) ? link.substring(prefix.length()) : "";
         try {
             if (messageId.matches("[1-9][0-9]{0,19}") && Long.parseUnsignedLong(messageId) != 0) {
@@ -241,6 +299,10 @@ public final class KakeiInteractions extends ListenerAdapter {
             // Reject IDs that cannot be represented as a Discord snowflake.
         }
         throw new IllegalArgumentException("同じチャンネルの投稿の「メッセージリンクをコピー」で取得したリンクを指定してください。");
+    }
+
+    private static String receiptLinkPrefix(String guildId, String channelId) {
+        return "https://discord.com/channels/" + guildId + "/" + channelId + "/";
     }
 
     private static String verifyReceipt(MessageChannel channel, String messageId) {
@@ -261,11 +323,14 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
     }
 
-    private String registerTransaction(String userId, JournalSubmission request, boolean resolveNames) {
+    private String registerTransaction(String userId, JournalSubmission request, boolean resolveNames, String formId) {
         try {
             String id = spreadsheet.currentId();
             if (id.isEmpty()) {
                 return "先にスプレッドシートの連携先を設定してください。";
+            }
+            if (formId != null && !formId.equals(TransactionForm.modalId(request.type(), id, TransactionForm.receiptMessage(formId)))) {
+                return "連携先が変わりました。登録フォームを開き直してください。";
             }
             if (resolveNames) {
                 request = receiptAccountIds(request, googleSheets.readMaster(id));
@@ -330,13 +395,19 @@ public final class KakeiInteractions extends ListenerAdapter {
                 .map(MasterAccount::name).findFirst().orElse("科目名不明");
     }
 
-    private static String optionalText(SlashCommandInteractionEvent event, String name) {
-        return event.getOption(name, "", option -> option.getAsString().strip());
-    }
-
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
+        Type transaction = TransactionForm.actionType(action);
+        String receiptMessage = TransactionForm.receiptMessage(action);
+        if (transaction != null && action.equals(TransactionForm.openId(transaction, receiptMessage))) {
+            if (mayUse(event.getUser().getId())) {
+                openTransaction(event, transaction, receiptMessage);
+            } else {
+                event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+            }
+            return;
+        }
         if (action.startsWith(PlanInteractions.OPEN_EDIT)) {
             if (mayUse(event.getUser().getId())) {
                 plans.openEdit(event);
@@ -464,6 +535,11 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onModalInteraction(ModalInteractionEvent event) {
         String action = event.getModalId();
+        Type transaction = TransactionForm.actionType(action);
+        if (transaction != null) {
+            submitTransaction(event, transaction);
+            return;
+        }
         if (action.startsWith(PlanInteractions.EDIT)) {
             if (mayUse(event.getUser().getId())) {
                 plans.edit(event);
@@ -593,7 +669,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         Predicate<MasterAccount.Kind> applicable = masterKinds(event);
         masterLoad.handle((accounts, failure) -> failure == null ? accounts : List.<MasterAccount>of())
-                .completeOnTimeout(List.of(), AUTOCOMPLETE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .completeOnTimeout(List.of(), INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .thenAccept(accounts -> event.replyChoices(accounts.stream()
                         .filter(MasterAccount::enabled)
                         .filter(entry -> applicable.test(entry.kind()))

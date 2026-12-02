@@ -16,15 +16,79 @@ import java.util.Map;
 
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.components.selections.SelectOption;
+import net.dv8tion.jda.api.modals.Modal;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import pro.eng.yui.app.kakeibot.data.local.ReceiptChannel;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
+import pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Kind;
 
 final class DiscordJournalTest {
+    @Test
+    void transactionsUseFormsWithEligibleAccounts() {
+        var subcommands = KakeiCommands.definition().getSubcommands();
+        for (String command : List.of("in", "out", "move")) {
+            var options = subcommands.stream().filter(subcommand -> subcommand.getName().equals(command))
+                    .findFirst().orElseThrow().getOptions();
+            assertEquals(command.equals("out") ? List.of("receipt") : List.of(),
+                    options.stream().map(option -> option.getName()).toList());
+            assertTrue(options.stream().noneMatch(option -> option.isRequired()));
+        }
+        var master = List.of(MasterAccount.CASH, new MasterAccount("DEPOSIT", "銀行", Kind.DEPOSIT, true),
+                new MasterAccount("CARD", "カード", Kind.CARD, true), new MasterAccount("LOAN", "借入金", Kind.LOAN, true),
+                new MasterAccount("SALARY", "給与", Kind.INCOME, true), new MasterAccount("FOOD", "食費", Kind.EXPENSE, true),
+                new MasterAccount("OLD", "旧費目", Kind.EXPENSE, false));
+        Modal income = TransactionForm.create(Type.IN, "book", "", master);
+        Modal expense = TransactionForm.create(Type.OUT, "book", "", master);
+        Modal transfer = TransactionForm.create(Type.MOVE, "book", "", master);
+        assertEquals(List.of("SALARY"), choiceIds(income, 1));
+        assertEquals(List.of("FOOD"), choiceIds(expense, 1));
+        assertEquals(List.of("CASH", "DEPOSIT"), choiceIds(income, 2));
+        assertEquals(List.of("CASH", "DEPOSIT", "CARD"), choiceIds(expense, 2));
+        assertEquals("振替元", transfer.getComponents().get(1).asLabel().getLabel());
+        assertEquals("振替先", transfer.getComponents().get(2).asLabel().getLabel());
+        assertEquals(List.of("CASH", "DEPOSIT", "CARD", "LOAN"), choiceIds(transfer, 1));
+        assertEquals(choiceIds(transfer, 1), choiceIds(transfer, 2));
+        assertEquals(Type.MOVE, TransactionForm.actionType(transfer.getId()));
+        assertEquals(Type.MOVE, TransactionForm.actionType(TransactionForm.openId(Type.MOVE, "")));
+        assertNotEquals(income.getId(), expense.getId());
+        assertNotEquals(income.getId(), TransactionForm.modalId(Type.IN, "another-book", ""));
+    }
+
+    @Test
+    void oversizedChoiceListUsesAccountIdInput() {
+        var master = new ArrayList<>(MasterAccount.PRESETS);
+        for (int index = 0; index < 26; index++) {
+            master.add(new MasterAccount("EXTRA" + index, "費目 " + index, Kind.EXPENSE, true));
+        }
+        Modal expense = TransactionForm.create(Type.OUT, "book", "", master);
+        var category = expense.getComponents().get(1).asLabel().getChild().asTextInput();
+        assertEquals("category", category.getCustomId());
+        assertEquals(List.of("CASH"), choiceIds(expense, 2));
+    }
+
+    @Test
+    void manualReceiptLinkSurvivesTheFallbackButtonAndExpenseForm() {
+        String message = KakeiInteractions.receiptMessageId("https://discord.com/channels/1/2/321", "1", "2");
+        String button = TransactionForm.openId(Type.OUT, message);
+        Modal expense = TransactionForm.create(Type.OUT, "book", TransactionForm.receiptMessage(button),
+                MasterAccount.PRESETS);
+        assertEquals("レシート付き支出を登録", expense.getTitle());
+        assertEquals("321", TransactionForm.receiptMessage(expense.getId()));
+        assertEquals(Type.OUT, TransactionForm.actionType(expense.getId()));
+        assertEquals("", TransactionForm.receiptMessage(TransactionForm.modalId(Type.OUT, "book", "")));
+    }
+
+    private static List<String> choiceIds(Modal modal, int field) {
+        return modal.getComponents().get(field).asLabel().getChild().asStringSelectMenu()
+                .getOptions().stream().map(SelectOption::getValue).toList();
+    }
+
     @Test
     void offersReceiptButtonOnlyForAnAllowedHumanImagePost() {
         var photo = attachment("receipt.png", "image/png", 100);

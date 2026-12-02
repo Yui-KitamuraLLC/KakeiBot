@@ -24,17 +24,11 @@ public final class KakeiCommands {
     public static SlashCommandData definition() {
         return Commands.slash(NAME, "家計ぼっとの取引・予定・設定")
                 .addSubcommands(
-                        new SubcommandData("out", "支出を登録する").addOptions(
-                                amount(true), masterOption("category", "費目", true), masterOption("from", "支払元", true),
-                                date(false, "取引日"), memo(),
+                        new SubcommandData("out", "支出の登録フォームを開く").addOptions(
                                 text("receipt", "同じチャンネルに投稿したレシート画像のメッセージリンク", false)
                                         .setMaxLength(150)),
-                        new SubcommandData("in", "収入を登録する").addOptions(
-                                amount(true), masterOption("category", "収入科目", true), masterOption("to", "入金先", true),
-                                date(false, "取引日"), memo()),
-                        new SubcommandData("move", "振替を登録する").addOptions(
-                                amount(true), masterOption("from", "振替元", true), masterOption("to", "振替先", true),
-                                date(false, "取引日"), memo()),
+                        new SubcommandData("in", "収入の登録フォームを開く"),
+                        new SubcommandData("move", "振替の登録フォームを開く"),
                         new SubcommandData("view", "今後の予定・現預金と指定期間の帳票を確認する").addOptions(period(false)),
                         new SubcommandData("fix", "取引を取り消すか訂正する").addOptions(
                                 text("id", "取引ID", true)),
@@ -56,7 +50,9 @@ public final class KakeiCommands {
                 new SubcommandData("add", "予定を登録する").addOptions(
                         planType().setAutoComplete(true),
                         text("date", "YYYY-MM-DD、毎月N日、月末、偶数月N日、奇数月N日、毎年M月N日、毎年M月末", true),
-                        masterOption("category", "収入科目（入金予定）", false), amount(false), memo().setMaxLength(500),
+                        masterOption("category", "収入科目（入金予定）", false),
+                        new OptionData(OptionType.INTEGER, "amount", "予定金額（円、入金予定）", false).setMinValue(1),
+                        memo().setMaxLength(500),
                         text("title", "支払内容（支払予定）", false).setMaxLength(120),
                         new OptionData(OptionType.BOOLEAN, "static", "土日でも入力日を使う", false)),
                 new SubcommandData("list", "予定を表示する").addOptions(
@@ -79,11 +75,6 @@ public final class KakeiCommands {
 
     private static OptionData masterOption(String name, String description, boolean required) {
         return text(name, description, required).setAutoComplete(true);
-    }
-
-    private static OptionData amount(boolean required) {
-        String description = required ? "金額（円）" : "予定金額（円、入金予定）";
-        return new OptionData(OptionType.INTEGER, "amount", description, required).setMinValue(1);
     }
 
     private static OptionData date(boolean required, String label) {
