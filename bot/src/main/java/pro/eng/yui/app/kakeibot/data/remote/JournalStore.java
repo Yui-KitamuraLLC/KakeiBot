@@ -11,11 +11,13 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
@@ -23,6 +25,8 @@ import net.dv8tion.jda.api.utils.data.DataObject;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Posting;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 public final class JournalStore {
@@ -31,21 +35,42 @@ public final class JournalStore {
     private static final String OPERATION_KEY = "kakeibot.journal.operation";
     private static final String SEQUENCE_KEY = "kakeibot.journal.sequence";
     private static final int OPERATION_NAMESPACE = 1 << 30;
+    private static final int TRANSACTION_SEQUENCE_NAMESPACE = 1 << 28;
+    private static final int OPENING_SEQUENCE_NAMESPACE = 1 << 29;
     private static final int MAX_ATTEMPTS = 8;
     private static final String ROWS = GoogleSheets.encode("'" + SpreadsheetReports.LEDGER_TITLE + "'!A3:G");
     private final OpenJournal openJournal;
+    private final OpenJournal readJournal;
     private final ReentrantLock writeLock = new ReentrantLock();
 
     public JournalStore(GoogleSheets sheets) {
-        this(id -> {
-            GoogleSheets.Access access = GoogleSheets.access(GoogleSheets.WRITE_SCOPE);
-            sheets.prepareReports(id, access, 0);
-            return new GoogleJournal(sheets, id, access);
-        });
+        this(id -> new GoogleJournal(sheets, id, GoogleSheets.access(GoogleSheets.WRITE_SCOPE)),
+                id -> new GoogleJournal(sheets, id, GoogleSheets.access(GoogleSheets.READ_ONLY_SCOPE)));
     }
 
     JournalStore(OpenJournal openJournal) {
+        this(openJournal, openJournal);
+    }
+
+    private JournalStore(OpenJournal openJournal, OpenJournal readJournal) {
         this.openJournal = openJournal;
+        this.readJournal = readJournal;
+    }
+
+    public Optional<JournalEntry> findById(String spreadsheetId, String transactionId)
+            throws IOException, InterruptedException {
+        return Optional.ofNullable(readJournal.open(spreadsheetId).rows().get(transactionId));
+    }
+
+    public List<JournalEntry> findByDateRange(String spreadsheetId, LocalDate start, LocalDate end)
+            throws IOException, InterruptedException {
+        if (end.isBefore(start)) {
+            throw new IllegalArgumentException("開始日は終了日以前を指定してください。");
+        }
+        return readJournal.open(spreadsheetId).rows().values().stream()
+                .filter(entry -> !entry.date().isBefore(start) && !entry.date().isAfter(end))
+                .sorted(Comparator.comparing(JournalEntry::date).thenComparing(JournalEntry::id))
+                .toList();
     }
 
     public JournalEntry register(String spreadsheetId, String principal, JournalSubmission submission, String source)
@@ -68,6 +93,7 @@ public final class JournalStore {
             int metadataId = operationMetadataId(key);
             LocalDate date = submission.date() == null ? LocalDate.now(JST) : submission.date();
             List<MasterAccount> accounts = null;
+            Posting posting = null;
             int sheetId = -1;
             for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
                 Slot slot = nextOperationSlot(journal, metadataId, key);
@@ -80,11 +106,13 @@ public final class JournalStore {
                 }
                 if (accounts == null) {
                     accounts = journal.accounts();
+                    posting = submission.resolve(accounts);
+                    journal.prepareReports(0);
                     sheetId = journal.sheetId();
                 }
                 Map<String, JournalEntry> entries = journal.rows();
-                String id = nextId(entries, date);
-                JournalEntry entry = submission.entry(id, date, accounts, source);
+                String id = nextId(entries, date, submission.type());
+                JournalEntry entry = posting.entry(id, date, source);
                 journal.prepareReports(entries.size() + 1);
                 int status = journal.write(requests(sheetId, slot.id(), key, digest, entry));
                 if (status == 200) {
@@ -130,8 +158,8 @@ public final class JournalStore {
         return entry;
     }
 
-    static String nextId(Map<String, JournalEntry> entries, LocalDate date) throws IOException {
-        String prefix = "TRN-" + MONTH.format(date);
+    static String nextId(Map<String, JournalEntry> entries, LocalDate date, Type type) throws IOException {
+        String prefix = (type == Type.OPENING ? "INI-" : "TRN-") + MONTH.format(date);
         int sequence = entries.keySet().stream().filter(id -> id.startsWith(prefix))
                 .mapToInt(id -> Integer.parseInt(id.substring(prefix.length()))).max().orElse(0) + 1;
         if (sequence > 9999) {
@@ -142,7 +170,8 @@ public final class JournalStore {
 
     static DataArray requests(int sheetId, int operationId, String key, String digest, JournalEntry entry) {
         // Reserving both IDs in the same atomic batch protects retries even when a response was lost.
-        int sequenceId = (1 << 28) | Integer.parseInt(entry.id().substring(4));
+        int namespace = entry.id().startsWith("INI-") ? OPENING_SEQUENCE_NAMESPACE : TRANSACTION_SEQUENCE_NAMESPACE;
+        int sequenceId = namespace | Integer.parseInt(entry.id().substring(4));
         return DataArray.empty().add(marker(operationId, OPERATION_KEY, key + " " + digest + " " + entry.id(), sheetId))
                 .add(marker(sequenceId, SEQUENCE_KEY, entry.id(), sheetId)).add(JournalRows.append(sheetId, entry));
     }

@@ -2,7 +2,9 @@ package pro.eng.yui.app.kakeibot.data.remote;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.time.LocalDate;
@@ -15,6 +17,7 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
@@ -22,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 final class JournalStoreTest {
@@ -52,9 +56,131 @@ final class JournalStoreTest {
                 """);
         Map<String, JournalEntry> entries = JournalRows.read(rows);
         assertEquals(LocalDate.of(2026, 12, 2), entries.get("TRN-26120001").date());
-        assertEquals("TRN-26120002", JournalStore.nextId(entries, LocalDate.of(2026, 12, 3)));
-        assertEquals("TRN-26110001", JournalStore.nextId(entries, LocalDate.of(2026, 11, 3)));
+        assertEquals("TRN-26120002", JournalStore.nextId(entries, LocalDate.of(2026, 12, 3), Type.OUT));
+        assertEquals("TRN-26110001", JournalStore.nextId(entries, LocalDate.of(2026, 11, 3), Type.OUT));
         assertThrows(IOException.class, () -> JournalRows.read(rows.add(rows.getArray(2))));
+    }
+
+    @Test
+    void readsByIdAndReturnsInclusiveDateRangesInDateAndIdOrder() throws Exception {
+        LocalDate start = LocalDate.of(2026, 12, 2);
+        LocalDate end = start.plusDays(2);
+        var book = new Book();
+        book.rawRows = DataArray.fromJson("""
+                [["取引ID","取引日","借方科目","貸方科目","金額","メモ","入力元"],
+                 ["TRN-26120004","2026-12-04","FOOD","CASH",100,"月末","Discord"],
+                 [],
+                 ["TRN-26120002","2026-12-02","FOOD","CASH",300,"同日","Discord"],
+                 ["TRN-26120003","2026-12-05","CASH","PENSION",200,"","スプレッドシート"],
+                 ["TRN-26120001","2026-12-02","CASH","SALARY",500,"","スプレッドシート"]]
+                """);
+        var store = new JournalStore(id -> book);
+        assertEquals("月末", store.findById("book", "TRN-26120004").orElseThrow().memo());
+        assertTrue(store.findById("book", "TRN-26129999").isEmpty());
+        assertEquals(List.of("TRN-26120001", "TRN-26120002", "TRN-26120004"),
+                store.findByDateRange("book", start, end).stream().map(JournalEntry::id).toList());
+        assertEquals(2, store.findByDateRange("book", start, start).size());
+        assertTrue(store.findByDateRange("book", start.minusDays(1), start.minusDays(1)).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> store.findByDateRange("book", end, start));
+    }
+
+    @Test
+    void lookupPropagatesReadFailuresAndRejectsMalformedRows() {
+        LocalDate date = LocalDate.of(2026, 12, 2);
+        var failure = new IOException("Sheets read failed");
+        var unavailable = new JournalStore(id -> { throw failure; });
+        assertSame(failure, assertThrows(IOException.class, () -> unavailable.findById("book", "TRN-26120001")));
+        assertSame(failure, assertThrows(IOException.class, () -> unavailable.findByDateRange("book", date, date)));
+        var book = new Book();
+        book.rawRows = DataArray.fromJson("""
+                [["取引ID","取引日","借方科目","貸方科目","金額","メモ","入力元"],
+                 ["TRN-26120001","2026-12-02","FOOD","CASH",-100,"","Discord"]]
+                """);
+        var malformed = new JournalStore(id -> book);
+        assertThrows(IOException.class, () -> malformed.findById("book", "TRN-26120001"));
+        assertThrows(IOException.class, () -> malformed.findByDateRange("book", date, date));
+    }
+
+    @Test
+    void sharesTheLedgerAndRetryBehaviorBetweenDiscordAndSpreadsheet() throws Exception {
+        var book = new Book();
+        var store = new JournalStore(id -> {
+            assertEquals("linked", id);
+            return book;
+        });
+        var request = submission(UUID.randomUUID(), 1200);
+        var discord = store.registerWithAccounts("linked", "discord-user", request, "Discord").entry();
+        var sheetRequest = submission(UUID.randomUUID(), 1200);
+        var sheet = store.register("linked", "sheet-user", sheetRequest, "スプレッドシート");
+        assertEquals("TRN-26120001", discord.id());
+        assertEquals("TRN-26120002", sheet.id());
+        assertEquals("Discord", discord.source());
+        assertEquals("スプレッドシート", sheet.source());
+        assertEquals(discord, store.registerWithAccounts("linked", "discord-user", request, "Discord").entry());
+        assertEquals(sheet, store.register("linked", "sheet-user", sheetRequest, "スプレッドシート"));
+        assertEquals(List.of(discord, sheet), store.findByDateRange("linked", request.date(), request.date()));
+        assertEquals(2, book.writeCalls);
+    }
+
+    @Test
+    void validatesBothSourcesBeforePreparingReportsOrWriting() {
+        var book = new Book();
+        var store = new JournalStore(id -> book);
+        var invalid = new JournalSubmission(UUID.randomUUID(), Type.OUT, LocalDate.of(2026, 12, 2),
+                1200, "SALARY", "CASH", "", "", "");
+        var discord = assertThrows(IllegalArgumentException.class,
+                () -> store.registerWithAccounts("book", "discord-user", invalid, "Discord"));
+        var sheet = assertThrows(IllegalArgumentException.class,
+                () -> store.register("book", "sheet-user", invalid, "スプレッドシート"));
+        assertTrue(discord.getMessage().contains("費目"));
+        assertEquals(discord.getMessage(), sheet.getMessage());
+        assertEquals(0, book.reportPreparations);
+        assertEquals(0, book.writeCalls);
+    }
+
+    @Test
+    void postsOpeningBalancesAndNumbersThemSeparatelyFromTransactions() throws Exception {
+        var date = LocalDate.of(2026, 12, 2);
+        var book = new Book();
+        var store = new JournalStore(id -> book);
+        var cash = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date, 1000,
+                "", "", "CASH", "", "");
+        var loan = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date, 200,
+                "", "", "LOAN", "", "");
+        var zero = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date.plusMonths(1), 0,
+                "", "", "CASH", "", "");
+        var cashEntry = store.registerWithAccounts("book", "admin", cash, "Discord").entry();
+        var normal = store.register("book", "user", submission(UUID.randomUUID(), 1200), "スプレッドシート");
+        var loanEntry = store.register("book", "admin", loan, "スプレッドシート");
+        var zeroEntry = store.register("book", "admin", zero, "Discord");
+        assertEquals("INI-26120001", cashEntry.id());
+        assertEquals("CASH", cashEntry.debit());
+        assertEquals(JournalSubmission.OPENING_EQUITY, cashEntry.credit());
+        assertEquals("TRN-26120001", normal.id());
+        assertEquals("INI-26120002", loanEntry.id());
+        assertEquals(JournalSubmission.OPENING_EQUITY, loanEntry.debit());
+        assertEquals("LOAN", loanEntry.credit());
+        assertEquals("INI-27010001", zeroEntry.id());
+        assertEquals(0, zeroEntry.amount());
+        assertEquals(cashEntry, store.registerWithAccounts("book", "admin", cash, "Discord").entry());
+        assertEquals(4, book.writeCalls);
+        assertThrows(IllegalArgumentException.class, () -> new JournalSubmission(UUID.randomUUID(), Type.OPENING,
+                null, 0, "", "", "CASH", "", ""));
+        assertThrows(IllegalArgumentException.class, () -> new JournalSubmission(UUID.randomUUID(), Type.OPENING,
+                date, -1, "", "", "CASH", "", ""));
+    }
+
+    @Test
+    void rejectedBatchLeavesNoRowOrReservation() throws Exception {
+        var book = new Book();
+        var store = new JournalStore(id -> book);
+        var request = submission(UUID.randomUUID(), 1200);
+        book.rejectWrite = true;
+        assertThrows(IOException.class, () -> store.register("book", "user", request, "Discord"));
+        assertTrue(book.entries.isEmpty());
+        assertTrue(book.markers.isEmpty());
+        book.rejectWrite = false;
+        assertEquals("TRN-26120001", store.register("book", "user", request, "Discord").id());
     }
 
     @Test
@@ -69,7 +195,7 @@ final class JournalStoreTest {
         assertEquals("TRN-26120001", restarted.register("book", "123", request, "スプレッドシート").id());
         var registration = restarted.registerWithAccounts("book", "123", request, "スプレッドシート");
         assertEquals("TRN-26120001", registration.entry().id());
-        assertEquals(MasterAccount.PRESETS, registration.accounts());
+        assertEquals(book.accounts(), registration.accounts());
         assertThrows(JournalStore.OperationConflict.class,
                 () -> restarted.register("book", "123", submission(key, 1201), "スプレッドシート"));
         assertEquals(1, book.rows().size());
@@ -102,6 +228,10 @@ final class JournalStoreTest {
         private final Map<String, JournalEntry> entries = new HashMap<>();
         private boolean loseResponse;
         private CyclicBarrier beforeFirstWrites;
+        private DataArray rawRows;
+        private boolean rejectWrite;
+        private int writeCalls;
+        private int reportPreparations;
 
         @Override
         public synchronized DataObject metadata(int id) {
@@ -110,7 +240,8 @@ final class JournalStoreTest {
 
         @Override
         public List<MasterAccount> accounts() {
-            return MasterAccount.PRESETS;
+            return Stream.concat(MasterAccount.PRESETS.stream(),
+                    Stream.of(new MasterAccount("LOAN", "借入金", MasterAccount.Kind.LOAN, true))).toList();
         }
 
         @Override
@@ -119,8 +250,13 @@ final class JournalStoreTest {
         }
 
         @Override
-        public synchronized Map<String, JournalEntry> rows() {
-            return Map.copyOf(entries);
+        public synchronized Map<String, JournalEntry> rows() throws IOException {
+            return rawRows == null ? Map.copyOf(entries) : JournalRows.read(rawRows);
+        }
+
+        @Override
+        public synchronized void prepareReports(int entries) {
+            reportPreparations++;
         }
 
         @Override
@@ -141,6 +277,10 @@ final class JournalStoreTest {
         }
 
         private synchronized int commit(DataArray requests) throws IOException {
+            writeCalls++;
+            if (rejectWrite) {
+                return 400;
+            }
             DataObject first = requests.getObject(0).getObject("createDeveloperMetadata").getObject("developerMetadata");
             DataObject second = requests.getObject(1).getObject("createDeveloperMetadata").getObject("developerMetadata");
             int operationId = first.getInt("metadataId");

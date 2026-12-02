@@ -209,12 +209,12 @@ public final class JournalApi implements AutoCloseable {
         if (!operation.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
             throw new IllegalArgumentException("operationId は UUID で指定してください。");
         }
-        Type type;
-        try {
-            type = Type.valueOf(text(json, "type").toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException failure) {
-            throw new IllegalArgumentException("type は out、in、move のいずれかを指定してください。");
-        }
+        Type type = switch (text(json, "type").toLowerCase(Locale.ROOT)) {
+            case "out" -> Type.OUT;
+            case "in" -> Type.IN;
+            case "move" -> Type.MOVE;
+            default -> throw new IllegalArgumentException("type は out、in、move のいずれかを指定してください。");
+        };
         String dateText = text(json, "date");
         LocalDate date = null;
         if (!dateText.isEmpty()) {

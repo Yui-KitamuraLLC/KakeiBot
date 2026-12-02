@@ -46,6 +46,7 @@ final class JournalApiTest {
             assertEquals(401, send(api, "POST", null, PAYLOAD).statusCode());
             assertEquals(403, send(api, "POST", "other", PAYLOAD).statusCode());
             assertEquals(400, send(api, "POST", "allowed", PAYLOAD.replace("1200", "1.2")).statusCode());
+            assertEquals(400, send(api, "POST", "allowed", PAYLOAD.replace("\"out\"", "\"opening\"")).statusCode());
             assertEquals(409, send(api, "POST", "allowed", PAYLOAD.replace("TestSheet", "WrongSheet")).statusCode());
             assertEquals(0, calls.get());
 

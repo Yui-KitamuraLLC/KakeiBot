@@ -11,6 +11,7 @@ import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
+import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 
 final class JournalRows {
     private static final LocalDate SHEETS_EPOCH = LocalDate.of(1899, 12, 30);
@@ -33,14 +34,18 @@ final class JournalRows {
                         (String) values.get(2), (String) values.get(3),
                         new BigDecimal(values.get(4).toString()).longValueExact(),
                         (String) values.get(5), (String) values.get(6));
-                if (!id.matches("(TRN|INI|FIX)-[0-9]{2}(0[1-9]|1[0-2])[0-9]{4}")
+                if (!id.matches("(TRN|INI|FIX)-[0-9]{2}(0[1-9]|1[0-2])[0-9]{4}") || id.endsWith("0000")
+                        || entry.date().getYear() < 2000 || entry.date().getYear() > 2099
+                        || entry.debit().isBlank() || entry.credit().isBlank() || entry.debit().equals(entry.credit())
+                        || entry.source().isBlank() || entry.amount() > JournalSubmission.MAX_AMOUNT
+                        || entry.amount() < (id.startsWith("INI-") ? 0 : 1)
                         || entries.putIfAbsent(id, entry) != null) {
-                    throw new IllegalArgumentException("Invalid or duplicate journal ID");
+                    throw new IllegalArgumentException("Invalid journal row or duplicate ID");
                 }
             }
             return entries;
         } catch (RuntimeException failure) {
-            throw new IOException("「仕訳帳」の見出し、取引ID、または取引内容を確認してください。", failure);
+            throw new IOException("「仕訳原本」の見出し、取引ID、または取引内容を確認してください。", failure);
         }
     }
 

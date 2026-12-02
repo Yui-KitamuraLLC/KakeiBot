@@ -29,7 +29,7 @@ import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 
 public final class GoogleSheets {
     private static final String CREDENTIALS_ENV = "KAKEIBOT_GOOGLE_CREDENTIALS_FILE";
-    private static final String READ_ONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
+    static final String READ_ONLY_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
     static final String WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
     static final String SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets/";
     private static final String LAYOUT_FIELDS =
