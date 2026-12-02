@@ -119,7 +119,7 @@ public final class GoogleSheets {
         prepareReports(id, null, -1);
     }
 
-    void prepareReports(String id, String token, int entries) throws IOException, InterruptedException {
+    void prepareReports(String id, Access writer, int entries) throws IOException, InterruptedException {
         reportLock.lockInterruptibly();
         try {
             if (id.equals(reportsReady)) {
@@ -129,23 +129,26 @@ public final class GoogleSheets {
                 reportsReady = "";
             }
             String spreadsheet = SHEETS_URL + id;
-            String authorization = token == null ? accessToken(READ_ONLY_SCOPE) : token;
+            Access reader = writer == null ? access(READ_ONLY_SCOPE) : writer;
+            String authorization = reader.token();
             DataArray metadata = read(spreadsheet
                     + "?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
                     authorization).getArray("sheets");
             Map<String, SpreadsheetReports.Tab> tabs = new HashMap<>();
             for (DataObject sheet : metadata.stream(DataArray::getObject).toList()) {
                 DataObject properties = sheet.getObject("properties");
-                properties.optObject("gridProperties").ifPresent(grid ->
-                        tabs.put(properties.getString("title"), new SpreadsheetReports.Tab(properties.getInt("sheetId", 0),
-                                grid.getInt("rowCount"), grid.getInt("columnCount"))));
+                DataObject grid = properties.optObject("gridProperties").orElseGet(DataObject::empty);
+                tabs.put(properties.getString("title"), new SpreadsheetReports.Tab(properties.getInt("sheetId", 0),
+                        grid.getInt("rowCount", 0), grid.getInt("columnCount", 0)));
             }
             String ranges = SpreadsheetReports.ranges(tabs).stream().map(range -> "ranges=" + encode(range))
                     .collect(Collectors.joining("&"));
-            if (entries < 0) {
+            if (entries < 0 || !tabs.containsKey(SpreadsheetReports.LEDGER_TITLE)) {
                 entries = 0;
-                if (tabs.get(SpreadsheetLayout.JOURNAL_NAME).rows() > 3) {
-                    String ledgerIds = encode("'" + SpreadsheetLayout.JOURNAL_NAME + "'!A4:A");
+                String ledger = tabs.containsKey(SpreadsheetReports.LEDGER_TITLE)
+                        ? SpreadsheetReports.LEDGER_TITLE : SpreadsheetLayout.JOURNAL_NAME;
+                if (tabs.get(ledger).rows() > 3) {
+                    String ledgerIds = encode("'" + ledger + "'!A4:A");
                     DataArray ids = read(spreadsheet + "/values/" + ledgerIds, authorization).optArray("values")
                             .orElseGet(DataArray::empty);
                     entries = (int) ids.stream(DataArray::getArray)
@@ -155,10 +158,10 @@ public final class GoogleSheets {
             int rowCapacity = SpreadsheetReports.rowCapacity(entries);
             DataArray existing = read(spreadsheet + "/values:batchGet?valueRenderOption=FORMULA&" + ranges,
                     authorization).getArray("valueRanges");
-            DataArray requests = SpreadsheetReports.requests(tabs, existing, rowCapacity);
+            DataArray requests = SpreadsheetReports.requests(tabs, existing, rowCapacity, reader.email());
             if (!requests.isEmpty()) {
-                String writer = token == null ? accessToken(WRITE_SCOPE) : token;
-                if (batchUpdate(spreadsheet, writer, requests) != 200) {
+                String writeToken = writer == null ? accessToken(WRITE_SCOPE) : writer.token();
+                if (batchUpdate(spreadsheet, writeToken, requests) != 200) {
                     throw new IOException("帳票の書き込みには Bot の編集権限が必要です。");
                 }
             }
@@ -195,7 +198,7 @@ public final class GoogleSheets {
 
     private record LayoutRead(SpreadsheetLayout layout, DataArray values) {}
 
-    private record Access(String token, String email) {}
+    record Access(String token, String email) {}
 
     public List<MasterAccount> readMaster(String id) throws IOException, InterruptedException {
         return readMaster(id, accessToken(READ_ONLY_SCOPE));
@@ -282,7 +285,7 @@ public final class GoogleSheets {
         return access(scope).token();
     }
 
-    private static Access access(String scope) throws IOException {
+    static Access access(String scope) throws IOException {
         String keyFile = System.getenv(CREDENTIALS_ENV);
         if (keyFile == null || keyFile.isBlank()) {
             throw new SheetsFailure("Bot の Google サービスアカウントが未設定です。");

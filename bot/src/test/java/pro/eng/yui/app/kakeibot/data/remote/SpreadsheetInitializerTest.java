@@ -18,15 +18,19 @@ final class SpreadsheetInitializerTest {
         DataArray batch = SpreadsheetInitializer.requests(new SpreadsheetLayout(DataObject.fromJson("""
                 {"sheets":[{"properties":{"sheetId":1,"title":"シート1"}}]}
                 """)), "bot@example.invalid");
-        assertEquals(15, batch.length());
         Set<Integer> ids = new HashSet<>();
+        Map<Integer, String> titles = new HashMap<>();
         Map<String, DataArray> rows = new HashMap<>();
         Map<String, DataArray> editable = new HashMap<>();
-        for (int i = 0; i < batch.length(); i += 3) {
+        for (int i = 0; i < batch.length(); i++) {
+            if (batch.getObject(i).optObject("addSheet").isEmpty()) {
+                continue;
+            }
             DataObject properties = batch.getObject(i).getObject("addSheet").getObject("properties");
             int id = properties.getInt("sheetId");
             assertTrue(id != 1 && ids.add(id));
             String title = properties.getString("title");
+            titles.put(id, title);
             DataObject update = batch.getObject(i + 1).getObject("updateCells");
             assertEquals(id, update.getObject("start").getInt("sheetId"));
             rows.put(title, update.getArray("rows"));
@@ -48,6 +52,13 @@ final class SpreadsheetInitializerTest {
         assertEquals("CASH", value(master, 2, 1).getString("stringValue"));
         assertTrue(value(master, 2, 5).getBoolean("boolValue"));
         assertEquals("BENEFITS", value(master, 21, 1).getString("stringValue"));
+        assertTrue(batch.stream(DataArray::getObject).anyMatch(request -> request.optObject("updateSheetProperties")
+                .map(update -> update.getObject("properties")).filter(properties ->
+                        "仕訳帳".equals(titles.get(properties.getInt("sheetId"))))
+                .map(properties -> properties.getObject("gridProperties"))
+                .filter(grid -> grid.getBoolean("hideGridlines") && grid.getInt("frozenRowCount") == 3).isPresent()));
+        assertTrue(batch.stream(DataArray::getObject).anyMatch(request -> request.optObject("addConditionalFormatRule")
+                .filter(format -> format.toString().contains("合計")).isPresent()));
     }
 
     @Test

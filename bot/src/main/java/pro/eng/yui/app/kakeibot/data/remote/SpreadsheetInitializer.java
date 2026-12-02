@@ -21,19 +21,26 @@ final class SpreadsheetInitializer {
                 sheetId++;
             } while (!usedIds.add(sheetId));
             addTab(requests, sheetId, spec.title(), cells(spec), editableRanges(spec, sheetId), editor);
+            SpreadsheetStyle.apply(requests, sheetId, spec.title());
         }
         return requests;
     }
 
     private static Object[][] cells(SpreadsheetLayout.SheetSpec spec) {
         boolean master = SpreadsheetLayout.MASTER_NAME.equals(spec.title());
-        int rowCount = master ? MasterAccount.PRESETS.size() + 1 : spec.minimumRows();
+        boolean input = "入力画面".equals(spec.title());
+        int rowCount = master ? MasterAccount.PRESETS.size() + 1 : input ? 32 : spec.minimumRows();
         Object[][] cells = new Object[rowCount][spec.minimumColumns()];
         for (int column = 0; column < spec.headers().size(); column++) {
             cells[spec.headerRow() - 1][column] = spec.headers().get(column);
         }
         for (SpreadsheetLayout.Label label : spec.labels()) {
             cells[label.rowIndex()][label.columnIndex()] = label.text();
+        }
+        if (input) {
+            cells[29][1] = "費目・収入科目は取引の分類、支払元・入金先はお金が出入りする口座です。";
+            cells[30][1] = "支払先・入金元は任意の相手先情報で、メモに含めます。";
+            cells[31][1] = "訂正では元の取引種別に合う科目・口座を指定します。";
         }
         if (master) {
             for (int index = 0; index < MasterAccount.PRESETS.size(); index++) {
@@ -47,8 +54,21 @@ final class SpreadsheetInitializer {
 
     static void addTab(DataArray requests, int sheetId, String title, Object[][] cells,
                        DataArray exceptions, String editor) {
-        requests.add(DataObject.empty().put("addSheet", DataObject.empty().put("properties",
-                DataObject.empty().put("sheetId", sheetId).put("title", title))));
+        addTab(requests, DataObject.empty().put("sheetId", sheetId).put("title", title), cells, exceptions, editor);
+    }
+
+    static void addHiddenLedger(DataArray requests, int sheetId, int rows, String editor) {
+        DataObject properties = DataObject.empty().put("sheetId", sheetId).put("title", SpreadsheetReports.LEDGER_TITLE)
+                .put("hidden", true).put("gridProperties", DataObject.empty().put("rowCount", rows).put("columnCount", 7));
+        Object[][] cells = {{SpreadsheetReports.LEDGER_MARKER}, {},
+                SpreadsheetLayout.JOURNAL_HEADERS.toArray(String[]::new)};
+        addTab(requests, properties, cells, DataArray.empty(), editor);
+    }
+
+    private static void addTab(DataArray requests, DataObject properties, Object[][] cells,
+                               DataArray exceptions, String editor) {
+        int sheetId = properties.getInt("sheetId");
+        requests.add(DataObject.empty().put("addSheet", DataObject.empty().put("properties", properties)));
         requests.add(DataObject.empty().put("updateCells", updateCells(cells, sheetId)));
         DataObject protection = DataObject.empty().put("range", DataObject.empty().put("sheetId", sheetId))
                 .put("warningOnly", false).put("unprotectedRanges", exceptions)

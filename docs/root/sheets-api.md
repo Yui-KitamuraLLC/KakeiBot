@@ -1,6 +1,6 @@
 # スプレッドシートから仕訳を登録する API
 
-シートからの登録を使う場合は、任意の「手順」タブにある `Code.gs` と `appsscript.json` をシートに紐づく Apps Script に設定する。設定後にシートを開き直すと「家計ぼっと」メニューから支出・収入・振替を登録できる。Apps Script が `POST /product/kkbot/v1/api` を呼び出し、Bot が設定済みの連携先と科目マスタを確認して「仕訳帳」に一件を登録する。VPS の公開先は `https://133.167.65.231/product/kkbot/v1/api`。
+シートからの登録を使う場合は、任意の「手順」タブにある `Code.gs` と `appsscript.json` をシートに紐づく Apps Script に設定する。設定後にシートを開き直すと「家計ぼっと」メニューから支出・収入・振替を登録できる。Apps Script が `POST /product/kkbot/v1/api` を呼び出し、Bot が設定済みの連携先と科目マスタを確認して仕訳を一件登録する。登録した仕訳は「仕訳帳」で確認できる。VPS の公開先は `https://133.167.65.231/product/kkbot/v1/api`。
 
 「手順」タブを追加できない環境でも、リポジトリのファイルを使って設定できる。[Code.gs](../../bot/src/main/resources/apps-script/Code.gs) · [appsscript.json](../../bot/src/main/resources/apps-script/appsscript.json)
 
@@ -14,7 +14,7 @@ VPS では `/etc/kakeibot.env` に以下を設定する。
 | `KAKEIBOT_SHEETS_API_AUDIENCE` | 使用する Apps Script が発行する Google ID トークンの `aud`。 |
 | `KAKEIBOT_SHEETS_API_GOOGLE_SUBJECTS` | 仕訳登録を許可する Google アカウントの `sub` をカンマ区切りで指定する。 |
 
-サービスアカウントには、連携先ファイルの編集権限と「仕訳帳」の保護領域への編集権限が必要。Bot の初期化で作成したタブの保護には、このサービスアカウントの編集権限が含まれる。[Bot の起動と配備](bot-operations.md)
+サービスアカウントには、連携先ファイルと仕訳・帳票の保護領域への編集権限が必要。Bot の初期化で作成したタブの保護には、このサービスアカウントの編集権限が含まれる。[Bot の起動と配備](bot-operations.md)
 
 マニフェストには `openid`、対象のシートを操作する権限、HTTP 呼び出しと UI の権限を指定する。「家計ぼっと → 接続情報」に表示される `aud` と許可対象者の `sub` を Bot に設定する。スクリプトは登録時に ID トークンを取得し、`Authorization: Bearer <ID token>` ヘッダーに入れる。Bot は Google の署名・発行元・有効期限・`aud` を検証し、`sub` で登録を許可する。[Apps Script の ID トークン](https://developers.google.com/apps-script/reference/script/script-app#getIdentityToken()) · [Google Auth Library のトークン検証](https://docs.cloud.google.com/java/getting-started/getting-started-with-google-auth-library)
 

@@ -1,18 +1,23 @@
 package pro.eng.yui.app.kakeibot.data.remote;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
 final class SpreadsheetReports {
-    private static final String MARKER = "kakeibot-report-v1";
+    static final String LEDGER_TITLE = "仕訳原本";
+    static final String LEDGER_MARKER = "kakeibot-ledger-v1";
+    private static final String LEGACY_MARKER = "kakeibot-report-v1";
+    private static final String MARKER = "kakeibot-report-v2";
     private static final String LEDGER = """
-            ledger,IFNA(FILTER('仕訳帳'!A4:G,'仕訳帳'!A4:A<>""),{"",0,"","",0,"",""}),
+            ledger,IFNA(FILTER('仕訳原本'!A4:G,'仕訳原本'!A4:A<>""),{"",0,"","",0,"",""}),
             txids,CHOOSECOLS(ledger,1),
             rawdates,CHOOSECOLS(ledger,2),
             dates,ARRAYFORMULA(IF(ISNUMBER(rawdates),INT(rawdates),IFERROR(DATEVALUE(rawdates),0))),
@@ -31,7 +36,7 @@ final class SpreadsheetReports {
     private static final String BAD_PERIOD = "OR(periodstart<1,periodend<periodstart)";
     private static final String PERIOD = "ARRAYFORMULA((dates>=periodstart)*(dates<=periodend)*effective)";
     private static final List<Report> REPORTS = List.of(
-            new Report("仕訳帳", "I4:O", 8, 7, journal()),
+            new Report(SpreadsheetLayout.JOURNAL_NAME, "A4:G", 0, 7, journal()),
             new Report("貸借対照表", "A4:D", 0, 4, assets()),
             new Report("貸借対照表", "F4:H", 5, 3, liabilities()),
             new Report("支出推移表", "A4:F", 0, 6, trend()));
@@ -40,14 +45,12 @@ final class SpreadsheetReports {
 
     private static String journal() {
         return formula("2958465", """
-                header,{"取引ID","取引日","借方科目","貸方科目","金額","メモ","入力元"},
-                postdates,ARRAYFORMULA(IF(dates>0,TEXT(dates,"yyyy-mm-dd"),"")),
+                postdates,ARRAYFORMULA(IF(dates>0,dates,"")),
                 accounts,'科目マスタ'!A2:B,
                 debitnames,ARRAYFORMULA(IFNA(VLOOKUP(debitids,accounts,2,FALSE),debitids)),
                 creditnames,ARRAYFORMULA(IFNA(VLOOKUP(creditids,accounts,2,FALSE),creditids)),
                 display,HSTACK(txids,postdates,debitnames,creditnames,amounts,CHOOSECOLS(ledger,6,7)),
-                IF(%s,VSTACK(header,{"期間を確認","","","","","",""}),
-                  VSTACK(header,IFNA(SORT(FILTER(display,%s),2,TRUE,1,TRUE),{"該当なし","","","","","",""}))))
+                IF(%s,"期間を確認",IFNA(SORT(FILTER(display,%s),2,TRUE,1,TRUE),"該当なし")))
                 """.formatted(BAD_PERIOD, PERIOD));
     }
 
@@ -97,16 +100,18 @@ final class SpreadsheetReports {
                   allmonths,QUERY(chosen,"select Col1,sum(Col3),sum(Col4) group by Col1 label sum(Col3) '',sum(Col4) ''",0),
                   months,FILTER(allmonths,ARRAYFORMULA(REGEXMATCH(TO_TEXT(CHOOSECOLS(allmonths,1)),"^[0-9]{4}-[0-9]{2}$"))),
                   groupnames,ARRAYFORMULA(IFNA(VLOOKUP(CHOOSECOLS(groups,2),master,2,FALSE),CHOOSECOLS(groups,2))),
-                  details,HSTACK(CHOOSECOLS(groups,1),ARRAYFORMULA(IF(CHOOSECOLS(groups,1)<>"",1,0)),
-                    ARRAYFORMULA(IF(CHOOSECOLS(groups,1)<>"","明細","")),groupnames,CHOOSECOLS(groups,3,4),
-                    ARRAYFORMULA(CHOOSECOLS(groups,3)-CHOOSECOLS(groups,4))),
-                  monthname,CHOOSECOLS(months,1),
-                  blankcols,MAKEARRAY(ROWS(months),4,LAMBDA(rowindex,colindex,"")),
-                  headings,HSTACK(monthname,ARRAYFORMULA(IF(monthname<>"",0,0)),ARRAYFORMULA(IF(monthname<>"","月","")),blankcols),
-                  totals,HSTACK(monthname,ARRAYFORMULA(IF(monthname<>"",2,0)),ARRAYFORMULA(IF(monthname<>"","合計","")),
-                    MAKEARRAY(ROWS(months),1,LAMBDA(rowindex,colindex,"")),CHOOSECOLS(months,2,3),
-                    ARRAYFORMULA(CHOOSECOLS(months,2)-CHOOSECOLS(months,3))),
-                  CHOOSECOLS(SORT(VSTACK(headings,details,totals),1,TRUE,2,TRUE,4,TRUE),1,3,4,5,6,7)),"該当なし")))
+                  details,MAKEARRAY(ROWS(groups),6,LAMBDA(rowindex,colindex,
+                    SWITCH(colindex,1,INDEX(groups,rowindex,1),2,"明細",3,INDEX(groupnames,rowindex,1),
+                      4,INDEX(groups,rowindex,3),5,INDEX(groups,rowindex,4),
+                      6,INDEX(groups,rowindex,3)-INDEX(groups,rowindex,4)))),
+                  headings,MAKEARRAY(ROWS(months),6,LAMBDA(rowindex,colindex,
+                    SWITCH(colindex,1,INDEX(months,rowindex,1),2,"月",""))),
+                  totals,MAKEARRAY(ROWS(months),6,LAMBDA(rowindex,colindex,
+                    SWITCH(colindex,1,INDEX(months,rowindex,1),2,"合計",3,"",4,INDEX(months,rowindex,2),
+                      5,INDEX(months,rowindex,3),6,INDEX(months,rowindex,2)-INDEX(months,rowindex,3)))),
+                  lines,VSTACK(headings,details,totals),
+                  rank,MAP(CHOOSECOLS(lines,2),LAMBDA(kind,SWITCH(kind,"月",0,"明細",1,2))),
+                  SORT(lines,1,TRUE,rank,TRUE,3,TRUE)),"該当なし")))
                 """.formatted(PERIOD, PERIOD, BAD_PERIOD));
     }
 
@@ -121,19 +126,31 @@ final class SpreadsheetReports {
                 throw new IOException("「" + report.title() + "」が見つかりませんでした。");
             }
         }
-        return REPORTS.stream().map(report -> "'" + report.title() + "'!"
-                + report.existingRange(tabs.get(report.title()))).toList();
+        var ranges = new ArrayList<>(REPORTS.stream().map(report -> "'" + report.title() + "'!"
+                + report.existingRange(tabs.get(report.title()))).toList());
+        Tab journal = tabs.get(SpreadsheetLayout.JOURNAL_NAME);
+        ranges.add("'" + SpreadsheetLayout.JOURNAL_NAME + "'!" + (journal.rows() >= 4 && journal.columns() >= 9
+                ? "I4" : "A1"));
+        ranges.add("'" + (tabs.containsKey(LEDGER_TITLE) ? LEDGER_TITLE : SpreadsheetLayout.JOURNAL_NAME) + "'!A1");
+        return ranges;
     }
 
-    static DataArray requests(Map<String, Tab> tabs, DataArray responses) throws IOException {
-        return requests(tabs, responses, 1000);
-    }
-
-    static DataArray requests(Map<String, Tab> tabs, DataArray responses, int rowCapacity) throws IOException {
-        if (responses.length() != REPORTS.size()) {
+    static DataArray requests(Map<String, Tab> tabs, DataArray responses, int rowCapacity, String editor)
+            throws IOException {
+        if (responses.length() != REPORTS.size() + 2) {
             throw new IOException("帳票の表示範囲を確認できませんでした。");
         }
         DataArray requests = DataArray.empty();
+        boolean migration = !tabs.containsKey(LEDGER_TITLE);
+        if (migration) {
+            migrateLedger(tabs, rows(responses, 0), rowCapacity, editor, requests);
+        } else if (!LEDGER_MARKER.equals(firstValue(rows(responses, REPORTS.size() + 1)))) {
+            throw new Conflict(LEDGER_TITLE, "A1");
+        }
+        if (managed(firstValue(rows(responses, REPORTS.size())), LEGACY_MARKER)) {
+            int journalId = tabs.get(SpreadsheetLayout.JOURNAL_NAME).id();
+            requests.add(clearValues(journalId, 3, 4, 8, 9));
+        }
         var extended = new HashSet<Integer>();
         for (int index = 0; index < REPORTS.size(); index++) {
             Report report = REPORTS.get(index);
@@ -141,16 +158,17 @@ final class SpreadsheetReports {
             if (tab == null) {
                 throw new IOException("「" + report.title() + "」が見つかりませんでした。");
             }
-            DataArray values = report.hasExistingRange(tab)
-                    ? responses.getObject(index).optArray("values").orElseGet(DataArray::empty) : DataArray.empty();
+            DataArray values = report.hasExistingRange(tab) ? rows(responses, index) : DataArray.empty();
             if (tab.rows() < rowCapacity && extended.add(tab.id())) {
                 requests.add(DataObject.empty().put("appendDimension", DataObject.empty()
                         .put("sheetId", tab.id()).put("dimension", "ROWS").put("length", rowCapacity - tab.rows())));
             }
-            if (isManaged(values)) {
+            String first = firstValue(values);
+            if (managed(first, MARKER)) {
                 continue;
             }
-            if (!values.stream(DataArray::getArray).allMatch(row -> row.toList().stream().allMatch(""::equals))) {
+            if (!(index == 0 && migration) && !managed(first, LEGACY_MARKER)
+                    && !values.stream(DataArray::getArray).allMatch(row -> row.toList().stream().allMatch(""::equals))) {
                 throw new Conflict(report.title(), report.range());
             }
             if (tab.columns() < report.startColumn() + report.width()) {
@@ -159,8 +177,64 @@ final class SpreadsheetReports {
                         .put("sheetId", tab.id()).put("dimension", "COLUMNS").put("length", missing)));
             }
             requests.add(anchor(tab.id(), report));
+            if (index == 0) {
+                SpreadsheetStyle.applyDateColumn(requests, tab.id());
+            }
         }
         return requests;
+    }
+
+    private static void migrateLedger(Map<String, Tab> tabs, DataArray values, int rowCapacity, String editor,
+                                      DataArray requests) throws IOException {
+        Tab journal = tabs.get(SpreadsheetLayout.JOURNAL_NAME);
+        // Collect and validate existing journal records before moving the whole value range in one atomic batch.
+        if (journal.rows() >= 4) {
+            DataArray journalRows = DataArray.empty().add(DataArray.fromCollection(SpreadsheetLayout.JOURNAL_HEADERS));
+            values.stream(DataArray::getArray).forEach(journalRows::add);
+            JournalRows.read(journalRows);
+        }
+        Set<Integer> ids = tabs.values().stream().map(Tab::id).collect(Collectors.toSet());
+        int ledgerId = 1;
+        while (ids.contains(ledgerId)) {
+            ledgerId++;
+        }
+        int end = 3 + values.length();
+        SpreadsheetInitializer.addHiddenLedger(requests, ledgerId, Math.max(rowCapacity, end), editor);
+        if (!values.isEmpty() && journal.rows() >= 4) {
+            requests.add(DataObject.empty().put("copyPaste", DataObject.empty()
+                    .put("source", grid(journal.id(), 3, end, 0, 7))
+                    .put("destination", grid(ledgerId, 3, end, 0, 7))
+                    .put("pasteType", "PASTE_VALUES").put("pasteOrientation", "NORMAL")));
+            requests.add(clearValues(journal.id(), 3, end, 0, 7));
+        }
+    }
+
+    private static DataObject clearValues(int id, int row, int endRow, int column, int endColumn) {
+        return DataObject.empty().put("updateCells", DataObject.empty()
+                .put("range", grid(id, row, endRow, column, endColumn))
+                .put("rows", DataArray.empty()).put("fields", "userEnteredValue"));
+    }
+
+    static DataObject grid(int id, int row, int endRow, int column, int endColumn) {
+        return DataObject.empty().put("sheetId", id).put("startRowIndex", row).put("endRowIndex", endRow)
+                .put("startColumnIndex", column).put("endColumnIndex", endColumn);
+    }
+
+    private static DataArray rows(DataArray responses, int index) {
+        return responses.getObject(index).optArray("values").orElseGet(DataArray::empty);
+    }
+
+    private static String firstValue(DataArray values) {
+        if (values.isEmpty() || values.getArray(0).isEmpty()) {
+            return "";
+        }
+        Object first = values.getArray(0).toList().getFirst();
+        return first instanceof String text ? text : "";
+    }
+
+    private static boolean managed(String formula, String marker) {
+        String prefix = "=LET(reportversion,\"" + marker + "\",";
+        return formula.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     static int rowCapacity(int entries) {
@@ -189,14 +263,6 @@ final class SpreadsheetReports {
                 }
             }
         }
-    }
-
-    private static boolean isManaged(DataArray values) {
-        if (values.isEmpty() || values.getArray(0).isEmpty()) {
-            return false;
-        }
-        String first = values.getArray(0).getString(0, "");
-        return first.startsWith("=") && first.contains(MARKER);
     }
 
     private static DataObject anchor(int sheetId, Report report) {

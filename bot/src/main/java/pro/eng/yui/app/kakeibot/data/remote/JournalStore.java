@@ -32,12 +32,16 @@ public final class JournalStore {
     private static final String SEQUENCE_KEY = "kakeibot.journal.sequence";
     private static final int OPERATION_NAMESPACE = 1 << 30;
     private static final int MAX_ATTEMPTS = 8;
-    private static final String ROWS = GoogleSheets.encode("'" + SpreadsheetLayout.JOURNAL_NAME + "'!A3:G");
+    private static final String ROWS = GoogleSheets.encode("'" + SpreadsheetReports.LEDGER_TITLE + "'!A3:G");
     private final OpenJournal openJournal;
     private final ReentrantLock writeLock = new ReentrantLock();
 
     public JournalStore(GoogleSheets sheets) {
-        this(id -> new GoogleJournal(sheets, id, GoogleSheets.accessToken(GoogleSheets.WRITE_SCOPE)));
+        this(id -> {
+            GoogleSheets.Access access = GoogleSheets.access(GoogleSheets.WRITE_SCOPE);
+            sheets.prepareReports(id, access, 0);
+            return new GoogleJournal(sheets, id, access);
+        });
     }
 
     JournalStore(OpenJournal openJournal) {
@@ -159,7 +163,7 @@ public final class JournalStore {
 
     @FunctionalInterface
     interface OpenJournal {
-        SheetAccess open(String id) throws IOException;
+        SheetAccess open(String id) throws IOException, InterruptedException;
     }
 
     interface SheetAccess {
@@ -176,10 +180,10 @@ public final class JournalStore {
         default void prepareReports(int entries) throws IOException, InterruptedException {}
     }
 
-    private record GoogleJournal(GoogleSheets sheets, String id, String token) implements SheetAccess {
+    private record GoogleJournal(GoogleSheets sheets, String id, GoogleSheets.Access access) implements SheetAccess {
         @Override
         public DataObject metadata(int metadataId) throws IOException, InterruptedException {
-            HttpResponse<String> response = sheets.get(SHEETS_URL + id + "/developerMetadata/" + metadataId, token);
+            HttpResponse<String> response = sheets.get(SHEETS_URL + id + "/developerMetadata/" + metadataId, access.token());
             if (response.statusCode() == 404) {
                 return null;
             }
@@ -191,37 +195,37 @@ public final class JournalStore {
 
         @Override
         public List<MasterAccount> accounts() throws IOException, InterruptedException {
-            return sheets.readMaster(id, token);
+            return sheets.readMaster(id, access.token());
         }
 
         @Override
         public int sheetId() throws IOException, InterruptedException {
-            DataArray tabs = sheets.read(SHEETS_URL + id + "?fields=sheets(properties(sheetId,title))", token)
+            DataArray tabs = sheets.read(SHEETS_URL + id + "?fields=sheets(properties(sheetId,title))", access.token())
                     .getArray("sheets");
             for (int index = 0; index < tabs.length(); index++) {
                 DataObject properties = tabs.getObject(index).getObject("properties");
-                if (SpreadsheetLayout.JOURNAL_NAME.equals(properties.getString("title"))) {
+                if (SpreadsheetReports.LEDGER_TITLE.equals(properties.getString("title"))) {
                     return properties.getInt("sheetId", 0);
                 }
             }
-            throw new IOException("連携先に「仕訳帳」がありません。");
+            throw new IOException("連携先に「仕訳原本」がありません。");
         }
 
         @Override
         public Map<String, JournalEntry> rows() throws IOException, InterruptedException {
             DataObject values = sheets.read(SHEETS_URL + id + "/values/" + ROWS
-                    + "?valueRenderOption=UNFORMATTED_VALUE", token);
+                    + "?valueRenderOption=UNFORMATTED_VALUE", access.token());
             return JournalRows.read(values.optArray("values").orElseGet(DataArray::empty));
         }
 
         @Override
         public int write(DataArray requests) throws IOException, InterruptedException {
-            return sheets.batchUpdate(SHEETS_URL + id, token, requests);
+            return sheets.batchUpdate(SHEETS_URL + id, access.token(), requests);
         }
 
         @Override
         public void prepareReports(int entries) throws IOException, InterruptedException {
-            sheets.prepareReports(id, token, entries);
+            sheets.prepareReports(id, access, entries);
         }
     }
 
