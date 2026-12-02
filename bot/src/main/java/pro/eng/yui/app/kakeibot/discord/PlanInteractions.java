@@ -167,8 +167,8 @@ final class PlanInteractions {
     private static Modal editForm(Plan plan) {
         Details details = plan.details();
         var modal = Modal.create(EDIT + key(plan), plan.type() == Type.IN ? "入金予定を編集" : "支払予定を編集")
-                .addComponents(input("date", "日付指定（例 YYYY-MM-DD、毎月25日、月末）", details.date(), 12, true,
-                                TextInputStyle.SHORT),
+                .addComponents(input("date", "日付指定（例 YYYY-MM-DD、毎月25日、月末、毎年4月15日、毎年2月末）",
+                                details.date(), 12, true, TextInputStyle.SHORT),
                         Label.of("土日でも入力日を使う", Checkbox.of("static", details.fixedDate())));
         if (plan.type() == Type.OUT) {
             modal.addComponents(input("title", "支払内容", details.title(), 120, true, TextInputStyle.SHORT));

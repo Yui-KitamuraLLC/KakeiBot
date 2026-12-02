@@ -54,7 +54,8 @@ public final class KakeiCommands {
     private static SubcommandGroupData plan() {
         return new SubcommandGroupData("plan", "入金予定と支払予定を管理する").addSubcommands(
                 new SubcommandData("add", "予定を登録する").addOptions(
-                        planType().setAutoComplete(true), text("date", "YYYY-MM-DD、毎月N日、月末、偶数月N日、奇数月N日", true),
+                        planType().setAutoComplete(true),
+                        text("date", "YYYY-MM-DD、毎月N日、月末、偶数月N日、奇数月N日、毎年M月N日、毎年M月末", true),
                         masterOption("category", "収入科目（入金予定）", false), amount(false), memo().setMaxLength(500),
                         text("title", "支払内容（支払予定）", false).setMaxLength(120),
                         new OptionData(OptionType.BOOLEAN, "static", "土日でも入力日を使う", false)),

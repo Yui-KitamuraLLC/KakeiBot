@@ -19,12 +19,15 @@ class PlanSheetTest {
                 new Plan.Details("偶数月15日", true, "保険", "", "", 0, ""), "2026-01-01")
                 .setPaid(LocalDate.parse("2026-02-15"), true)
                 .markAlerted(LocalDate.parse("2026-04-15"));
+        var annual = new Plan("P-3", Plan.Type.OUT,
+                new Plan.Details("毎年2月末", true, "年会費", "", "", 0, ""), "2026-01-01");
         var rows = DataArray.empty().add(array(PlanSheet.HEADERS)).add(array(PlanSheet.values(single)))
-                .add(DataArray.empty()).add(array(PlanSheet.values(recurring)));
+                .add(DataArray.empty()).add(array(PlanSheet.values(recurring))).add(array(PlanSheet.values(annual)));
 
         var read = PlanSheet.readRows(rows);
         assertEquals(new PlanSheet.Entry(1, single), read.get(single.id()));
         assertEquals(new PlanSheet.Entry(3, recurring), read.get(recurring.id()));
+        assertEquals(new PlanSheet.Entry(4, annual), read.get(annual.id()));
 
         rows.add(array(PlanSheet.values(recurring)));
         assertThrows(IOException.class, () -> PlanSheet.readRows(rows));

@@ -22,6 +22,7 @@ import pro.eng.yui.app.kakeibot.data.local.PlanStore.AlertSettings;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Details;
 import pro.eng.yui.app.kakeibot.domain.model.Plan.Type;
+import pro.eng.yui.app.kakeibot.domain.model.PlanDate;
 
 class PlanAlertsTest {
     @TempDir
@@ -134,6 +135,27 @@ class PlanAlertsTest {
         assertEquals(LocalDate.parse("2027-04-30"), odd.nextDay(LocalDate.parse("2027-04-01")));
         assertEquals(LocalDate.parse("2027-04-30"), odd.latestDay(LocalDate.parse("2027-04-30")));
         assertThrows(IllegalArgumentException.class, () -> even.setPaid(LocalDate.parse("2026-02-28"), true));
+    }
+
+    @Test
+    void annualDaysUseOnlyTheRequestedMonthAndHandleLeapYearsAndWeekendCarry() {
+        var leapDay = new Plan("leap-day", Type.OUT, details("毎年2月29日", true), "2024-01-01");
+        LocalDate first = LocalDate.parse("2024-02-29");
+        LocalDate second = LocalDate.parse("2025-02-28");
+        assertEquals(first, leapDay.nextDay(LocalDate.parse("2024-01-01")));
+        assertEquals(second, leapDay.nextDay(first.plusDays(1)));
+        assertEquals(first, leapDay.latestDay(second.minusDays(1)));
+        assertFalse(leapDay.setPaid(first, true).paidOn(second));
+
+        var monthEnd = new Plan("month-end", Type.OUT, details("毎年12月末", false), "2022-01-01");
+        LocalDate adjusted = LocalDate.parse("2023-01-02");
+        assertEquals(adjusted, monthEnd.nextDay(LocalDate.parse("2022-12-01")));
+        assertEquals(adjusted, monthEnd.latestDay(adjusted));
+        assertEquals(LocalDate.parse("2024-01-01"), monthEnd.nextDay(adjusted.plusDays(1)));
+
+        for (String invalid : List.of("毎年0月末", "毎年13月1日", "毎年2月0日", "毎年2月32日")) {
+            assertThrows(IllegalArgumentException.class, () -> PlanDate.parse(invalid));
+        }
     }
 
     @Test
