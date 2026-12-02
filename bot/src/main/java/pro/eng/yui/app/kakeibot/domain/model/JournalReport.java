@@ -1,0 +1,85 @@
+package pro.eng.yui.app.kakeibot.domain.model;
+
+import java.math.BigInteger;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static java.math.BigInteger.ZERO;
+import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.ASSET;
+import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.EXPENSE;
+import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.REVENUE;
+import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Kind.CASH;
+import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Kind.DEPOSIT;
+
+public record JournalReport(List<Month> months, List<Balance> balances, BigInteger cashToday) {
+    public static JournalReport summarize(Map<String, JournalEntry> entries, List<MasterAccount> accounts,
+                                          LocalDate start, LocalDate end, LocalDate today) {
+        Map<String, MasterAccount> master = accounts.stream()
+                .collect(Collectors.toMap(MasterAccount::id, Function.identity()));
+        Map<YearMonth, Map<MasterAccount, BigInteger>> months = new TreeMap<>();
+        Map<String, BigInteger> balances = new LinkedHashMap<>();
+        Map<String, BigInteger> changes = new LinkedHashMap<>();
+        Map<String, BigInteger> current = new LinkedHashMap<>();
+        JournalEntry.effective(entries).forEach(entry -> {
+            BigInteger amount = BigInteger.valueOf(entry.amount());
+            if (!entry.date().isAfter(today)) {
+                post(current, entry, amount);
+            }
+            if (entry.date().isAfter(end)) {
+                return;
+            }
+            post(balances, entry, amount);
+            if (entry.date().isBefore(start)) {
+                return;
+            }
+            post(changes, entry, amount);
+            addMovement(months, entry.date(), master.get(entry.debit()), EXPENSE, amount);
+            addMovement(months, entry.date(), master.get(entry.credit()), REVENUE, amount);
+        });
+        List<Month> trend = months.entrySet().stream()
+                .map(month -> new Month(month.getKey(), month.getValue().entrySet().stream()
+                        .map(line -> new Movement(line.getKey(), line.getValue()))
+                        .sorted(Comparator.comparing(line -> line.account().id())).toList()))
+                .toList();
+        List<Balance> position = accounts.stream().filter(account -> account.kind().isAccount())
+                .map(account -> {
+                    BigInteger balance = balances.getOrDefault(account.id(), ZERO);
+                    return new Balance(account, account.kind().classification() == ASSET ? balance : balance.negate(),
+                            changes.getOrDefault(account.id(), ZERO));
+                }).toList();
+        BigInteger cash = accounts.stream().filter(account -> account.kind() == CASH || account.kind() == DEPOSIT)
+                .map(account -> current.getOrDefault(account.id(), ZERO)).reduce(ZERO, BigInteger::add);
+        return new JournalReport(trend, position, cash);
+    }
+
+    private static void post(Map<String, BigInteger> balances, JournalEntry entry, BigInteger amount) {
+        balances.merge(entry.debit(), amount, BigInteger::add);
+        balances.merge(entry.credit(), amount.negate(), BigInteger::add);
+    }
+
+    private static void addMovement(Map<YearMonth, Map<MasterAccount, BigInteger>> months, LocalDate date,
+                                    MasterAccount account, MasterAccount.Classification kind, BigInteger amount) {
+        if (account != null && account.kind().classification() == kind) {
+            months.computeIfAbsent(YearMonth.from(date), month -> new LinkedHashMap<>())
+                    .merge(account, amount, BigInteger::add);
+        }
+    }
+
+    public record Balance(MasterAccount account, BigInteger amount, BigInteger change) {}
+
+    public record Movement(MasterAccount account, BigInteger amount) {}
+
+    public record Month(YearMonth month, List<Movement> movements) {
+        public BigInteger total(MasterAccount.Classification kind) {
+            return movements.stream().filter(item -> item.account().kind().classification() == kind)
+                    .map(Movement::amount).reduce(ZERO, BigInteger::add);
+        }
+    }
+}

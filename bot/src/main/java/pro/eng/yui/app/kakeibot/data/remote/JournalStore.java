@@ -25,6 +25,7 @@ import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
+import pro.eng.yui.app.kakeibot.domain.model.JournalReport;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSpending;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Posting;
@@ -84,6 +85,15 @@ public final class JournalStore {
         }
         SheetAccess journal = readJournal.open(spreadsheetId);
         return JournalSpending.sum(journal.rows(), journal.accounts(), start, end);
+    }
+
+    public JournalReport report(String spreadsheetId, LocalDate start, LocalDate end, LocalDate today)
+            throws IOException, InterruptedException {
+        if (end.isBefore(start)) {
+            throw new IllegalArgumentException("開始日は終了日以前を指定してください。");
+        }
+        SheetAccess journal = readJournal.open(spreadsheetId);
+        return JournalReport.summarize(journal.rows(), journal.accounts(), start, end, today);
     }
 
     public CorrectionTarget inspect(String spreadsheetId, String transactionId)
