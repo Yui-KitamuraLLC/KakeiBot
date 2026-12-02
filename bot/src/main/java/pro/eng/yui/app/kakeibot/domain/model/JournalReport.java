@@ -36,7 +36,7 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
                 return;
             }
             post(balances, entry, amount);
-            if (entry.date().isBefore(start)) {
+            if (entry.date().isBefore(start) || entry.id().startsWith("INI-")) {
                 return;
             }
             post(changes, entry, amount);
@@ -51,8 +51,10 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
         List<Balance> position = accounts.stream().filter(account -> account.kind().isAccount())
                 .map(account -> {
                     BigInteger balance = balances.getOrDefault(account.id(), ZERO);
-                    return new Balance(account, account.kind().classification() == ASSET ? balance : balance.negate(),
-                            changes.getOrDefault(account.id(), ZERO));
+                    BigInteger change = changes.getOrDefault(account.id(), ZERO);
+                    return account.kind().classification() == ASSET
+                            ? new Balance(account, balance, change)
+                            : new Balance(account, balance.negate(), change.negate());
                 }).toList();
         BigInteger cash = accounts.stream().filter(account -> account.kind() == CASH || account.kind() == DEPOSIT)
                 .map(account -> current.getOrDefault(account.id(), ZERO)).reduce(ZERO, BigInteger::add);

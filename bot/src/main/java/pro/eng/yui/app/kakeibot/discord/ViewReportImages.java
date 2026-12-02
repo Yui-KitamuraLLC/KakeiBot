@@ -54,6 +54,7 @@ final class ViewReportImages {
         BigInteger assets = ZERO;
         BigInteger change = ZERO;
         BigInteger liabilities = ZERO;
+        BigInteger liabilityChange = ZERO;
         for (var line : report.balances()) {
             if (line.account().kind().classification() == ASSET) {
                 rows.add(List.of("資産", line.account().name(), JournalInteractions.yen(line.amount()), JournalInteractions.yen(line.change())));
@@ -64,11 +65,12 @@ final class ViewReportImages {
         rows.add(List.of("資産合計", "", JournalInteractions.yen(assets), JournalInteractions.yen(change)));
         for (var line : report.balances()) {
             if (line.account().kind().classification() != ASSET) {
-                rows.add(List.of("負債", line.account().name(), JournalInteractions.yen(line.amount()), ""));
+                rows.add(List.of("負債", line.account().name(), JournalInteractions.yen(line.amount()), JournalInteractions.yen(line.change())));
                 liabilities = liabilities.add(line.amount());
+                liabilityChange = liabilityChange.add(line.change());
             }
         }
-        rows.add(List.of("負債合計", "", JournalInteractions.yen(liabilities), ""));
+        rows.add(List.of("負債合計", "", JournalInteractions.yen(liabilities), JournalInteractions.yen(liabilityChange)));
         rows.add(List.of("純資産", "", JournalInteractions.yen(assets.subtract(liabilities)), ""));
         rows.add(List.of("負債・純資産合計", "", JournalInteractions.yen(assets), ""));
         return table("貸借対照表", "balance-sheet",

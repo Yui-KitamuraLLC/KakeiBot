@@ -37,8 +37,8 @@ final class ViewReportTest {
                 new MasterAccount("FOOD", "食費", MasterAccount.Kind.EXPENSE, true),
                 new MasterAccount("INCOME", "給料", MasterAccount.Kind.INCOME, true));
         var entries = List.of(
-                entry("INI-26100001", "2026-10-31", "CASH", "OPENING", 1000),
-                entry("INI-26100002", "2026-10-31", "OPENING", "CARD", 500),
+                entry("INI-26110001", "2026-11-01", "CASH", "OPENING", 1000),
+                entry("INI-26110002", "2026-11-01", "OPENING", "CARD", 500),
                 entry("TRN-26110001", "2026-11-01", "FOOD", "CARD", 90),
                 entry("FIX-26110001", "2026-12-01", "FOOD", "CARD", 25),
                 entry("TRN-26110002", "2026-11-30", "BANK", "INCOME", 100),
@@ -54,7 +54,7 @@ final class ViewReportTest {
         assertEquals(BigInteger.valueOf(25), month.total(EXPENSE));
         assertEquals(BigInteger.valueOf(100), month.total(REVENUE));
         assertEquals(List.of(950L, 150L, 525L), report.balances().stream().map(b -> b.amount().longValueExact()).toList());
-        assertEquals(List.of(-50L, 150L), report.balances().subList(0, 2).stream().map(b -> b.change().longValueExact()).toList());
+        assertEquals(List.of(-50L, 150L, 25L), report.balances().stream().map(b -> b.change().longValueExact()).toList());
         assertEquals(BigInteger.valueOf(1040), report.cashToday());
     }
 
