@@ -61,3 +61,17 @@ VPS では `/etc/kakeibot.env` に以下を設定する。
 | `503` | 登録結果を確定できなかった。同じ操作IDと入力内容で再試行する。 |
 
 仕訳行の追加、採番の予約、再送の照合に使う操作IDを Google Sheets の一回の更新で確定する。再送で同じ操作IDと内容が確認できた場合は、保存済みの取引IDを返す。Google Sheets の開発者メタデータは仕訳一件につき二つ使う。[Google Sheets のバッチ更新](https://developers.google.com/workspace/sheets/api/guides/batch) · [開発者メタデータ](https://developers.google.com/workspace/sheets/api/guides/metadata)
+
+## 取引の修正
+
+既存の連携先で「取引を修正」を使う場合は、スプレッドシートに設定した Apps Script の `Code.gs` を [最新版](../../bot/src/main/resources/apps-script/Code.gs) に更新してからシートを開き直す。
+
+登録と同じ POST 先を使う。`spreadsheetId` と `transactionId` に加え、`action` を指定する。
+
+| `action` | 追加項目 | 結果 |
+|---|---|---|
+| `inspect` | なし | 現在の仕訳と確認用の `snapshot` を返す。 |
+| `cancel` | `snapshot`、`operationId` | 仕訳を削除し、取引IDを返す。 |
+| `correct` | `snapshot`、`operationId`、変更する項目 | 取引ID・日付を維持して仕訳を更新し、取引IDを返す。 |
+
+訂正で指定できる項目は `amount`、`category`、`from`、`to`、`memo`。項目を省略すると元の値を使い、`memo` に空文字を送るとメモを削除する。対象が存在しない場合は `404`、確認時点から内容が変わった場合は `409` を返す。通信結果がわからない場合は同じ `operationId` と内容で再送する。

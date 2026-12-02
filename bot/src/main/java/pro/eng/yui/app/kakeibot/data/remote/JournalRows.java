@@ -19,7 +19,17 @@ final class JournalRows {
     private JournalRows() {}
 
     static Map<String, JournalEntry> read(DataArray rows) throws IOException {
+        return entries(indexed(rows));
+    }
+
+    static Map<String, JournalEntry> entries(Map<String, Row> rows) {
         Map<String, JournalEntry> entries = new HashMap<>();
+        rows.forEach((id, row) -> entries.put(id, row.entry()));
+        return entries;
+    }
+
+    static Map<String, Row> indexed(DataArray rows) throws IOException {
+        Map<String, Row> entries = new HashMap<>();
         try {
             if (rows.isEmpty() || !rows.getArray(0).toList().equals(SpreadsheetLayout.JOURNAL_HEADERS)) {
                 throw new IllegalArgumentException("Unexpected journal header");
@@ -39,7 +49,7 @@ final class JournalRows {
                         || entry.debit().isBlank() || entry.credit().isBlank() || entry.debit().equals(entry.credit())
                         || entry.source().isBlank() || entry.amount() > JournalSubmission.MAX_AMOUNT
                         || entry.amount() < (id.startsWith("INI-") ? 0 : 1)
-                        || entries.putIfAbsent(id, entry) != null) {
+                        || entries.putIfAbsent(id, new Row(index + 2, entry)) != null) {
                     throw new IllegalArgumentException("Invalid journal row or duplicate ID");
                 }
             }
@@ -57,14 +67,29 @@ final class JournalRows {
     }
 
     static DataObject append(int sheetId, JournalEntry entry) {
+        return DataObject.empty().put("appendCells", DataObject.empty().put("sheetId", sheetId)
+                .put("fields", "userEnteredValue").put("rows", DataArray.empty().add(cells(entry))));
+    }
+
+    static DataObject replace(int sheetId, int rowIndex, JournalEntry entry) {
+        var range = SpreadsheetReports.grid(sheetId, rowIndex, rowIndex + 1, 0, 7);
+        DataArray rows = DataArray.empty();
+        if (entry != null) {
+            rows.add(cells(entry));
+        }
+        return DataObject.empty().put("updateCells", DataObject.empty().put("range", range)
+                .put("fields", "userEnteredValue").put("rows", rows));
+    }
+
+    private static DataObject cells(JournalEntry entry) {
         DataArray cells = DataArray.empty();
         for (Object value : List.of(entry.id(), entry.date().toString(), entry.debit(), entry.credit(),
                 entry.amount(), entry.memo(), entry.source())) {
             String field = value instanceof Number ? "numberValue" : "stringValue";
             cells.add(DataObject.empty().put("userEnteredValue", DataObject.empty().put(field, value)));
         }
-        DataObject row = DataObject.empty().put("values", cells);
-        return DataObject.empty().put("appendCells", DataObject.empty().put("sheetId", sheetId)
-                .put("fields", "userEnteredValue").put("rows", DataArray.empty().add(row)));
+        return DataObject.empty().put("values", cells);
     }
+
+    record Row(int index, JournalEntry entry) {}
 }

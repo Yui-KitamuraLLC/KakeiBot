@@ -29,9 +29,11 @@ import net.dv8tion.jda.api.interactions.callbacks.IReplyCallback;
 import net.dv8tion.jda.api.interactions.commands.OptionMapping;
 import net.dv8tion.jda.api.interactions.commands.Command;
 import net.dv8tion.jda.api.modals.Modal;
+import net.dv8tion.jda.api.utils.FileUpload;
 
 import pro.eng.yui.app.kakeibot.data.remote.GoogleSheets;
 import pro.eng.yui.app.kakeibot.data.remote.JournalStore;
+import pro.eng.yui.app.kakeibot.data.local.DiscordUsers;
 import pro.eng.yui.app.kakeibot.data.local.PlanStore;
 import pro.eng.yui.app.kakeibot.data.local.SpreadsheetConfig;
 import pro.eng.yui.app.kakeibot.domain.model.SpreadsheetId;
@@ -44,16 +46,20 @@ public final class KakeiInteractions extends ListenerAdapter {
     private static final String SAVE_SPREADSHEET = "kakei:config:spreadsheet:save";
     private static final String START_SPREADSHEET = "kakei:sheet:start:";
     private static final String CANCEL_SPREADSHEET = "kakei:sheet:cancel:";
+    private static final String OPEN_USERS = "kakei:config:users";
+    private static final String EDIT_USERS = "kakei:config:users:edit";
+    private static final String SAVE_USERS = "kakei:config:users:save";
     private static final String ADD_ACCOUNT = "kakei:config:accounts:add";
     private static final String ADD_CATEGORY = "kakei:config:categories:add";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
     private static final String ADMIN_ONLY = "設定を開けるのは管理者だけです。";
 
     private final String administratorId;
-    private final Set<String> allowedUsers;
+    private final DiscordUsers allowedUsers;
     private final SpreadsheetConfig spreadsheet;
     private final GoogleSheets googleSheets;
     private final JournalStore journal;
+    private final JournalInteractions journalInteractions;
     private final SpreadsheetLink spreadsheetLink;
     private final PlanInteractions plans;
     private final PlanAlertConfig planAlertConfig;
@@ -61,7 +67,7 @@ public final class KakeiInteractions extends ListenerAdapter {
     private Instant masterExpiresAt = Instant.EPOCH;
     private CompletableFuture<List<MasterAccount>> master;
 
-    public KakeiInteractions(String administratorId, Set<String> allowedUsers,
+    public KakeiInteractions(String administratorId, DiscordUsers allowedUsers,
                              SpreadsheetConfig spreadsheet, GoogleSheets googleSheets, JournalStore journal,
                              PlanStore planStore) {
         this.administratorId = administratorId;
@@ -69,6 +75,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         this.spreadsheet = spreadsheet;
         this.googleSheets = googleSheets;
         this.journal = journal;
+        this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal);
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
         this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
         this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);
@@ -97,6 +104,16 @@ public final class KakeiInteractions extends ListenerAdapter {
             registerTransaction(event, JournalSubmission.Type.valueOf(command.toUpperCase(Locale.ROOT)));
             return;
         }
+        if (event.getSubcommandGroup() == null && ("view".equals(command) || "fix".equals(command))) {
+            if (!mayUse(event.getUser().getId())) {
+                event.reply("家計ぼっとの利用が許可されていません。").setEphemeral(true).queue();
+            } else if ("view".equals(command)) {
+                journalInteractions.view(event);
+            } else {
+                journalInteractions.fix(event);
+            }
+            return;
+        }
         if ("config".equals(event.getSubcommandName()) && administratorId.equals(event.getUser().getId())) {
             OptionMapping section = event.getOption("section");
             if (section == null) {
@@ -104,13 +121,23 @@ public final class KakeiInteractions extends ListenerAdapter {
                         .addComponents(ActionRow.of(Button.primary(OPEN_SPREADSHEET, "スプレッドシート"),
                                 Button.secondary(ADD_ACCOUNT, "口座を追加"),
                                 Button.secondary(ADD_CATEGORY, "科目を追加"),
-                                Button.secondary(PlanAlertConfig.OPEN, "期限通知")))
+                                Button.secondary(OPEN_USERS, "利用者")),
+                                ActionRow.of(Button.secondary(JournalInteractions.OPENING, "開始残高"),
+                                        Button.secondary(PlanAlertConfig.OPEN, "期限通知")))
                         .queue();
                 return;
             }
             switch (section.getAsString()) {
                 case "accounts" -> {
                     openMasterForm(event, true);
+                    return;
+                }
+                case "users" -> {
+                    showUsers(event);
+                    return;
+                }
+                case "opening" -> {
+                    journalInteractions.opening(event);
                     return;
                 }
                 case "categories" -> {
@@ -222,9 +249,14 @@ public final class KakeiInteractions extends ListenerAdapter {
             }
             return;
         }
+        if (JournalInteractions.handles(action)) {
+            journalInteractions.button(event, mayUse(event.getUser().getId()), administratorId.equals(event.getUser().getId()));
+            return;
+        }
         boolean start = action.startsWith(START_SPREADSHEET);
         boolean cancel = action.startsWith(CANCEL_SPREADSHEET);
-        if (!start && !cancel && !Set.of(OPEN_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY, PlanAlertConfig.OPEN).contains(action)) {
+        if (!start && !cancel && !Set.of(OPEN_SPREADSHEET, OPEN_USERS, EDIT_USERS, ADD_ACCOUNT, ADD_CATEGORY,
+                PlanAlertConfig.OPEN).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
@@ -240,6 +272,10 @@ public final class KakeiInteractions extends ListenerAdapter {
                 }
                 hook.editOriginal(result).setComponents(List.of()).queue();
             }));
+        } else if (OPEN_USERS.equals(action)) {
+            showUsers(event);
+        } else if (EDIT_USERS.equals(action)) {
+            openUsers(event);
         } else if (OPEN_SPREADSHEET.equals(action)) {
             openSpreadsheet(event);
         } else if (PlanAlertConfig.OPEN.equals(action)) {
@@ -247,6 +283,48 @@ public final class KakeiInteractions extends ListenerAdapter {
         } else {
             openMasterForm(event, ADD_ACCOUNT.equals(action));
         }
+    }
+
+    private void showUsers(IReplyCallback event) {
+        var ids = allowedUsers.stream().filter(id -> !administratorId.equals(id)).sorted().toList();
+        String users = ids.isEmpty() ? "登録なし" : String.join("\n", ids);
+        var reply = event.reply("許可済みの利用者（管理者を除く）"
+                + (users.length() <= 1900 ? "\n" + users : "を添付しました。")).setEphemeral(true)
+                .addComponents(ActionRow.of(Button.secondary(EDIT_USERS, "許可・解除")));
+        if (users.length() > 1900) {
+            reply.addFiles(FileUpload.fromData(users.getBytes(StandardCharsets.UTF_8), "users.txt"));
+        }
+        reply.queue();
+    }
+
+    private void openUsers(ButtonInteractionEvent event) {
+        TextInput id = TextInput.create("user", TextInputStyle.SHORT).setMaxLength(20).build();
+        TextInput action = TextInput.create("action", TextInputStyle.SHORT).setMaxLength(2).build();
+        event.replyModal(Modal.create(SAVE_USERS, "Discord の利用者設定")
+                .addComponents(Label.of("Discord ユーザーID", id), Label.of("操作（許可・解除）", action)).build()).queue();
+    }
+
+    private void saveUsers(ModalInteractionEvent event) {
+        var userInput = event.getValue("user");
+        var actionInput = event.getValue("action");
+        String id = userInput == null ? "" : userInput.getAsString().strip();
+        String action = actionInput == null ? "" : actionInput.getAsString().strip();
+        if (administratorId.equals(id) || !Set.of("許可", "解除").contains(action)) {
+            event.reply("管理者以外の利用者と、操作（許可・解除）を指定してください。").setEphemeral(true).queue();
+            return;
+        }
+        event.deferReply(true).queue(hook -> Thread.startVirtualThread(() -> {
+            String result;
+            try {
+                allowedUsers.update(id, "許可".equals(action));
+                result = "利用者 " + id + " の設定を更新しました。";
+            } catch (IllegalArgumentException failure) {
+                result = failure.getMessage();
+            } catch (IOException failure) {
+                result = "利用者の設定を保存できませんでした。";
+            }
+            hook.editOriginal(result).setAllowedMentions(List.of()).queue();
+        }));
     }
 
     private void openMasterForm(IModalCallback interaction, boolean account) {
@@ -290,7 +368,11 @@ public final class KakeiInteractions extends ListenerAdapter {
             }
             return;
         }
-        if (!Set.of(SAVE_SPREADSHEET, ADD_ACCOUNT, ADD_CATEGORY, PlanAlertConfig.SAVE).contains(action)) {
+        if (JournalInteractions.handles(action)) {
+            journalInteractions.modal(event, mayUse(event.getUser().getId()), administratorId.equals(event.getUser().getId()));
+            return;
+        }
+        if (!Set.of(SAVE_SPREADSHEET, SAVE_USERS, ADD_ACCOUNT, ADD_CATEGORY, PlanAlertConfig.SAVE).contains(action)) {
             return;
         }
         if (!administratorId.equals(event.getUser().getId())) {
@@ -299,6 +381,10 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         if (PlanAlertConfig.SAVE.equals(action)) {
             planAlertConfig.save(event);
+            return;
+        }
+        if (SAVE_USERS.equals(action)) {
+            saveUsers(event);
             return;
         }
         if (!SAVE_SPREADSHEET.equals(action)) {
