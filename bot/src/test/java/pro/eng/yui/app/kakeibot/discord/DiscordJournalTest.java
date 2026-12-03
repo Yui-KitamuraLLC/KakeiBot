@@ -103,7 +103,8 @@ final class DiscordJournalTest {
 
     @Test
     void usesTheSameSourcePostForTheButtonAndModalAndChecksThePoster() {
-        var receipts = new ReceiptInteractions(user -> !user.equals("456"), "789"::equals, (user, request) -> "");
+        var receipts = new ReceiptInteractions(user -> !user.equals("456"), "789"::equals,
+                (user, request) -> new ReceiptInteractions.RegistrationResult(true, ""));
         String button = ReceiptInteractions.componentId("123", "321");
         assertEquals("321", receipts.sourceMessageId(button, "123", "789"));
         assertNull(receipts.sourceMessageId(button, "123", "780"));

@@ -31,10 +31,12 @@ final class ReceiptInteractions extends ListenerAdapter {
 
     private final Predicate<String> mayUse;
     private final Predicate<String> receiptChannel;
-    private final BiFunction<String, JournalSubmission, String> register;
+    private final BiFunction<String, JournalSubmission, RegistrationResult> register;
+
+    record RegistrationResult(boolean registered, String message) {}
 
     ReceiptInteractions(Predicate<String> mayUse, Predicate<String> receiptChannel,
-                        BiFunction<String, JournalSubmission, String> register) {
+                        BiFunction<String, JournalSubmission, RegistrationResult> register) {
         this.mayUse = mayUse;
         this.receiptChannel = receiptChannel;
         this.register = register;
@@ -112,8 +114,15 @@ final class ReceiptInteractions extends ListenerAdapter {
             event.reply(failure.getMessage()).setEphemeral(true).queue();
             return;
         }
-        event.deferReply(true).queue(hook -> Thread.startVirtualThread(() ->
-                hook.editOriginal(register.apply(user, request)).setAllowedMentions(List.of()).queue()));
+        Message prompt = event.getMessage();
+        event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
+            RegistrationResult result = register.apply(user, request);
+            hook.editOriginal(result.message()).setAllowedMentions(List.of()).queue();
+            if (result.registered() && prompt != null) {
+                prompt.editMessageComponents(List.of()).queue(ignored -> {},
+                        failure -> LOG.debug("Could not remove the receipt button.", failure));
+            }
+        }));
     }
 
     private static String receiptUrl(Interaction event, String messageId) {

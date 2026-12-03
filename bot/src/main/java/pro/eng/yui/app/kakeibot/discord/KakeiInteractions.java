@@ -300,7 +300,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
             String error = receiptMessage.isEmpty() ? null : verifyReceipt(event.getMessageChannel(), receiptMessage);
-            String response = error == null ? registerTransaction(userId, request, false, formId) : error;
+            String response = error == null ? registerTransaction(userId, request, false, formId).message() : error;
             hook.editOriginal(response).setAllowedMentions(List.of()).queue();
         }));
     }
@@ -340,14 +340,15 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
     }
 
-    private String registerTransaction(String userId, JournalSubmission request, boolean resolveNames, String formId) {
+    private ReceiptInteractions.RegistrationResult registerTransaction(String userId, JournalSubmission request,
+                                                                        boolean resolveNames, String formId) {
         try {
             String id = spreadsheet.currentId();
             if (id.isEmpty()) {
-                return "先にスプレッドシートの連携先を設定してください。";
+                return failedRegistration("先にスプレッドシートの連携先を設定してください。");
             }
             if (formId != null && !formId.equals(TransactionForm.modalId(request.type(), id, TransactionForm.receiptMessage(formId)))) {
-                return "連携先が変わりました。登録フォームを開き直してください。";
+                return failedRegistration("連携先が変わりました。登録フォームを開き直してください。");
             }
             if (resolveNames) {
                 request = receiptAccountIds(request, googleSheets.readMaster(id));
@@ -356,23 +357,28 @@ public final class KakeiInteractions extends ListenerAdapter {
             try {
                 registration = journal.registerWithAccounts(id, userId, request, "Discord");
             } catch (JournalStore.ReportConflict conflict) {
-                return conflict.getMessage();
+                return failedRegistration(conflict.getMessage());
             } catch (IOException failure) {
                 registration = journal.registerWithAccounts(id, userId, request, "Discord");
             }
-            return registrationMessage(registration.entry(), registration.accounts());
+            return new ReceiptInteractions.RegistrationResult(true,
+                    registrationMessage(registration.entry(), registration.accounts()));
         } catch (IllegalArgumentException failure) {
-            return failure.getMessage();
+            return failedRegistration(failure.getMessage());
         } catch (JournalStore.OperationConflict failure) {
-            return "同じ Discord の操作ですでに別の仕訳が登録されています。";
+            return failedRegistration("同じ Discord の操作ですでに別の仕訳が登録されています。");
         } catch (JournalStore.ReportConflict failure) {
-            return failure.getMessage();
+            return failedRegistration(failure.getMessage());
         } catch (IOException | RuntimeException failure) {
-            return "登録結果を確認できませんでした。連携先の仕訳帳と Bot の編集権限を確認してください。";
+            return failedRegistration("登録結果を確認できませんでした。連携先の仕訳帳と Bot の編集権限を確認してください。");
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
-            return "記帳処理が中断されました。もう一度送る前に仕訳帳を確認してください。";
+            return failedRegistration("記帳処理が中断されました。もう一度送る前に仕訳帳を確認してください。");
         }
+    }
+
+    private static ReceiptInteractions.RegistrationResult failedRegistration(String message) {
+        return new ReceiptInteractions.RegistrationResult(false, message);
     }
 
     static JournalSubmission receiptAccountIds(JournalSubmission request, List<MasterAccount> accounts) {
