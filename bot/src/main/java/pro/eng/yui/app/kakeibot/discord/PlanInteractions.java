@@ -114,7 +114,8 @@ final class PlanInteractions {
             event.reply("編集画面を開けませんでした。編集コマンドを実行し直してください。").setEphemeral(true).queue();
             return;
         }
-        event.replyModal(editForm(pending.plan())).queue();
+        event.replyModal(editForm(pending.plan()))
+                .queue(ignored -> event.getMessage().editMessageComponents(List.of()).queue());
     }
 
     private void list(SlashCommandInteractionEvent event, Type type, InteractionHook hook) {
