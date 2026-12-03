@@ -11,10 +11,13 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.function.IntPredicate;
 
 import javax.imageio.ImageIO;
 
+import pro.eng.yui.app.kakeibot.domain.model.JournalListing;
 import pro.eng.yui.app.kakeibot.domain.model.JournalReport;
 
 import static java.math.BigInteger.ZERO;
@@ -78,20 +81,63 @@ final class ViewReportImages {
                 List.of("区分", "科目", "残高", "期間増減"), rows);
     }
 
+    static List<Image> journal(JournalListing listing, JournalInteractions.Period period) throws IOException {
+        var rows = new ArrayList<List<String>>();
+        for (var entry : listing.lines()) {
+            var memo = memoLines(entry.memo());
+            rows.add(List.of(entry.id(), entry.date().toString(), entry.debit(), entry.credit(),
+                    JournalInteractions.yen(entry.amount()), memo.getFirst(), entry.source(), entry.hasReceipt() ? "あり" : ""));
+            for (String line : memo.subList(1, memo.size())) {
+                rows.add(List.of(entry.id(), "", "", "", "", line, "", ""));
+            }
+        }
+        String subtitle = period.start() + " 〜 " + period.end();
+        if (!listing.category().isEmpty()) {
+            subtitle += "  ｜  科目 " + listing.category();
+        }
+        return table("仕訳帳", "journal", subtitle,
+                List.of("取引ID", "取引日", "借方科目", "貸方科目", "金額", "メモ", "入力元", "レシート"),
+                rows, column -> column == 4);
+    }
+
+    private static List<String> memoLines(String memo) {
+        var lines = new ArrayList<String>();
+        for (String paragraph : memo.split("\\R", -1)) {
+            int start = 0;
+            int remaining = paragraph.codePointCount(0, paragraph.length());
+            while (remaining > 40) {
+                int next = paragraph.offsetByCodePoints(start, 40);
+                lines.add(paragraph.substring(start, next));
+                start = next;
+                remaining -= 40;
+            }
+            lines.add(paragraph.substring(start));
+        }
+        return lines;
+    }
+
     private static List<Image> table(String title, String filename, String subtitle, List<String> headers,
                                      List<List<String>> rows) throws IOException {
+        return table(title, filename, subtitle, headers, rows, column -> column >= 2);
+    }
+
+    private static List<Image> table(String title, String filename, String subtitle, List<String> headers,
+                                     List<List<String>> rows, IntPredicate rightAligned) throws IOException {
         if (rows.isEmpty()) {
-            rows = List.of(List.of("該当なし", "", "", "", ""));
+            var empty = new ArrayList<>(Collections.nCopies(headers.size(), ""));
+            empty.set(0, "該当なし");
+            rows = List.of(empty);
         }
-        int[] widths = columnWidths(headers, rows);
         int pages = (rows.size() + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE;
+        String lastCaption = pages == 1 ? subtitle : subtitle + "  ｜  " + pages + "/" + pages;
+        int[] widths = columnWidths(headers, rows, lastCaption);
         var images = new ArrayList<Image>(pages);
         for (int page = 0; page < pages; page++) {
             int first = page * ROWS_PER_PAGE;
             String suffix = pages == 1 ? "" : "-" + (page + 1);
             String caption = pages == 1 ? subtitle : subtitle + "  ｜  " + (page + 1) + "/" + pages;
             var visible = rows.subList(first, Math.min(first + ROWS_PER_PAGE, rows.size()));
-            images.add(new Image(filename + suffix + ".png", render(title, caption, headers, widths, visible)));
+            images.add(new Image(filename + suffix + ".png", render(title, caption, headers, widths, visible, rightAligned)));
         }
         return images;
     }
@@ -106,7 +152,7 @@ final class ViewReportImages {
         return new Font(Font.SANS_SERIF, Font.PLAIN, 18);
     }
 
-    private static int[] columnWidths(List<String> headers, List<List<String>> rows) {
+    private static int[] columnWidths(List<String> headers, List<List<String>> rows, String caption) {
         var probe = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB).createGraphics();
         try {
             FontMetrics metrics = probe.getFontMetrics(BODY);
@@ -117,7 +163,8 @@ final class ViewReportImages {
                     widths[col] = Math.max(widths[col], metrics.stringWidth(row.get(col)) + 30);
                 }
             }
-            widths[1] += Math.max(0, 715 - Arrays.stream(widths).sum());
+            int minimum = Math.max(715, metrics.stringWidth(caption));
+            widths[1] += Math.max(0, minimum - Arrays.stream(widths).sum());
             return widths;
         } finally {
             probe.dispose();
@@ -125,7 +172,7 @@ final class ViewReportImages {
     }
 
     private static byte[] render(String title, String subtitle, List<String> headers, int[] widths,
-                                 List<List<String>> rows) throws IOException {
+                                 List<List<String>> rows, IntPredicate rightAligned) throws IOException {
         int width = Arrays.stream(widths).sum() + 2 * MARGIN;
         int tableWidth = width - 2 * MARGIN;
         int top = 105;
@@ -143,13 +190,13 @@ final class ViewReportImages {
             graphics.setColor(HEADER);
             graphics.fillRect(MARGIN, top, tableWidth, ROW_HEIGHT);
             graphics.setColor(Color.WHITE);
-            drawRow(graphics, headers, widths, top);
+            drawRow(graphics, headers, widths, top, rightAligned);
             for (int index = 0; index < rows.size(); index++) {
                 int y = top + (index + 1) * ROW_HEIGHT;
                 graphics.setColor(index % 2 == 0 ? STRIPE : Color.WHITE);
                 graphics.fillRect(MARGIN, y, tableWidth, ROW_HEIGHT);
                 graphics.setColor(INK);
-                drawRow(graphics, rows.get(index), widths, y);
+                drawRow(graphics, rows.get(index), widths, y, rightAligned);
             }
         } finally {
             graphics.dispose();
@@ -161,11 +208,11 @@ final class ViewReportImages {
         return output.toByteArray();
     }
 
-    private static void drawRow(Graphics2D graphics, List<String> row, int[] widths, int top) {
+    private static void drawRow(Graphics2D graphics, List<String> row, int[] widths, int top, IntPredicate rightAligned) {
         int x = MARGIN;
         for (int column = 0; column < widths.length; column++) {
             String text = row.get(column);
-            int start = column >= 2
+            int start = rightAligned.test(column)
                     ? x + widths[column] - 15 - graphics.getFontMetrics().stringWidth(text)
                     : x + 15;
             graphics.drawString(text, start, top + 24);

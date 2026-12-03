@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
 
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
@@ -51,6 +50,7 @@ final class JournalInteractions {
     private final JournalStore journal;
     private final PlanStore plans;
     private final ConcurrentHashMap<String, Pending> pending = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, PeriodView> periodViews = new ConcurrentHashMap<>();
 
     JournalInteractions(SpreadsheetConfig spreadsheet, GoogleSheets sheets, JournalStore journal, PlanStore plans) {
         this.spreadsheet = spreadsheet;
@@ -65,11 +65,18 @@ final class JournalInteractions {
 
     void view(SlashCommandInteractionEvent event) {
         String value = event.getOption("period", "", option -> option.getAsString().strip());
+        String category = event.getOption("category", "", option -> option.getAsString().strip());
+        boolean listing = KakeiCommands.JOURNAL_VIEW.equals(event.getOption("type", "", option -> option.getAsString()))
+                || !category.isEmpty();
+        var options = new ViewOptions(listing, category);
         if (value.isEmpty()) {
+            String suffix = listing ? storePeriodView(event.getUser().getId(), options) : "";
             event.reply("帳票の期間を選んでください。")
-                    .addComponents(ActionRow.of(Button.secondary(PERIOD + "today", "今日"),
-                            Button.primary(PERIOD + "month", "今月"), Button.secondary(PERIOD + "last", "先月"),
-                            Button.secondary(PERIOD + "week", "直近7日"), Button.secondary(PERIOD + "custom", "日付を指定")))
+                    .addComponents(ActionRow.of(Button.secondary(PERIOD + "today" + suffix, "今日"),
+                            Button.primary(PERIOD + "month" + suffix, "今月"),
+                            Button.secondary(PERIOD + "last" + suffix, "先月"),
+                            Button.secondary(PERIOD + "week" + suffix, "直近7日"),
+                            Button.secondary(PERIOD + "custom" + suffix, "日付を指定")))
                     .queue();
             return;
         }
@@ -79,7 +86,7 @@ final class JournalInteractions {
                 throw new IllegalArgumentException("期間は YYYY-MM-DD〜YYYY-MM-DD で指定できます。");
             }
             var period = Period.parse(dates[0], dates[1], LocalDate.now(JST));
-            event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+            event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period, options)));
         } catch (IllegalArgumentException failure) {
             event.reply(failure.getMessage()).setEphemeral(true).queue();
         }
@@ -130,16 +137,22 @@ final class JournalInteractions {
             return;
         }
         if (id.startsWith(PERIOD)) {
-            if (id.equals(PERIOD + "custom")) {
-                event.replyModal(Modal.create(PERIOD + "custom", "帳票の期間")
+            String[] selection = id.substring(PERIOD.length()).split(":", 2);
+            ViewOptions options = periodView(selection, event.getUser().getId());
+            if (options == null) {
+                event.reply(EXPIRED).setEphemeral(true).queue();
+                return;
+            }
+            if (selection[0].equals("custom")) {
+                event.replyModal(Modal.create(id, "帳票の期間")
                         .addComponents(text("start", "開始日（例 12/1 または 2026-12-01）", true, 10),
                                 text("end", "終了日（当日までなら空欄）", false, 10)).build())
                         .queue(ignored -> event.getMessage().editMessageComponents(List.of()).queue());
             } else {
                 try {
-                    Period period = Period.preset(id.substring(PERIOD.length()), LocalDate.now(JST));
+                    Period period = Period.preset(selection[0], LocalDate.now(JST));
                     event.editMessage(LOADING_REPORT).setComponents(List.of())
-                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period, options)));
                 } catch (IllegalArgumentException failure) {
                     event.reply(failure.getMessage()).setEphemeral(true).queue();
                 }
@@ -186,13 +199,18 @@ final class JournalInteractions {
             return;
         }
         try {
-            if (id.equals(PERIOD + "custom")) {
+            if (id.equals(PERIOD + "custom") || id.startsWith(PERIOD + "custom:")) {
+                ViewOptions options = periodView(id.substring(PERIOD.length()).split(":", 2), event.getUser().getId());
+                if (options == null) {
+                    event.reply(EXPIRED).setEphemeral(true).queue();
+                    return;
+                }
                 var period = Period.parse(value(event, "start"), value(event, "end"), LocalDate.now(JST));
                 if (event.getMessage() != null) {
                     event.editMessage(LOADING_REPORT).setComponents(List.of())
-                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                            .queue(hook -> Thread.startVirtualThread(() -> showView(hook, period, options)));
                 } else {
-                    event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period)));
+                    event.deferReply().queue(hook -> Thread.startVirtualThread(() -> showView(hook, period, options)));
                 }
             } else if (id.equals(OPENING)) {
                 String account = value(event, "account");
@@ -308,26 +326,49 @@ final class JournalInteractions {
         }
     }
 
-    private void showView(InteractionHook hook, Period period) {
+    private String storePeriodView(String user, ViewOptions options) {
+        Instant now = Instant.now();
+        periodViews.values().removeIf(view -> !view.expires().isAfter(now));
+        String token = UUID.randomUUID().toString();
+        periodViews.put(token, new PeriodView(user, options, now.plusSeconds(900)));
+        return ":" + token;
+    }
+
+    private ViewOptions periodView(String[] selection, String user) {
+        if (selection.length == 1) {
+            return new ViewOptions(false, "");
+        }
+        PeriodView view = periodViews.get(selection[1]);
+        return view != null && view.user().equals(user) && view.expires().isAfter(Instant.now()) ? view.options() : null;
+    }
+
+    private void showView(InteractionHook hook, Period period, ViewOptions options) {
         boolean published = false;
         try {
-            LocalDate today = LocalDate.now(JST);
             String book = linked();
-            var scheduled = plans.linkedPlans();
-            if (!book.equals(scheduled.spreadsheetId())) {
-                throw new IllegalArgumentException("連携先が変わりました。コマンドを実行し直してください。");
+            List<String> messages;
+            List<List<ViewReportImages.Image>> images;
+            if (options.listing()) {
+                var listing = journal.listing(book, period.start(), period.end(), options.category());
+                messages = List.of("仕訳帳（" + listing.lines().size() + "件）");
+                images = List.of(ViewReportImages.journal(listing, period));
+            } else {
+                LocalDate today = LocalDate.now(JST);
+                var scheduled = plans.linkedPlans();
+                if (!book.equals(scheduled.spreadsheetId())) {
+                    throw new IllegalArgumentException("連携先が変わりました。コマンドを実行し直してください。");
+                }
+                var report = journal.report(book, period.start(), period.end(), today);
+                messages = ViewSchedule.messages(today, report.cashToday(), scheduled.plans().values());
+                images = List.of(ViewReportImages.trend(report, period), ViewReportImages.balance(report, period));
             }
-            var report = journal.report(book, period.start(), period.end(), today);
-            var messages = ViewSchedule.messages(today, report.cashToday(), scheduled.plans().values());
-            var trend = ViewReportImages.trend(report, period);
-            var balance = ViewReportImages.balance(report, period);
             hook.editOriginal(messages.getFirst()).setAllowedMentions(List.of())
-                    .setFiles(upload(trend.getFirst()), upload(balance.getFirst())).complete();
+                    .setFiles(images.stream().map(pages -> upload(pages.getFirst())).toList()).complete();
             published = true;
             for (String message : messages.subList(1, messages.size())) {
                 hook.sendMessage(message).setAllowedMentions(List.of()).complete();
             }
-            Stream.concat(trend.stream().skip(1), balance.stream().skip(1))
+            images.stream().flatMap(pages -> pages.stream().skip(1))
                     .forEachOrdered(image -> hook.sendFiles(upload(image)).complete());
         } catch (IOException | RuntimeException failure) {
             if (published) {
@@ -419,6 +460,10 @@ final class JournalInteractions {
 
     private record Pending(String user, String book, CorrectionTarget target, Correction correction,
                            JournalSubmission opening, JournalEntry before, Instant expires) {}
+
+    private record ViewOptions(boolean listing, String category) {}
+
+    private record PeriodView(String user, ViewOptions options, Instant expires) {}
 
     record Period(LocalDate start, LocalDate end) {
         Period {

@@ -25,6 +25,7 @@ import net.dv8tion.jda.api.utils.data.DataArray;
 import net.dv8tion.jda.api.utils.data.DataObject;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
+import pro.eng.yui.app.kakeibot.domain.model.JournalListing;
 import pro.eng.yui.app.kakeibot.domain.model.JournalReport;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSpending;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
@@ -94,6 +95,12 @@ public final class JournalStore {
         }
         SheetAccess journal = readJournal.open(spreadsheetId);
         return JournalReport.summarize(journal.rows(), journal.accounts(), start, end, today);
+    }
+
+    public JournalListing listing(String spreadsheetId, LocalDate start, LocalDate end, String category)
+            throws IOException, InterruptedException {
+        SheetAccess journal = readJournal.open(spreadsheetId);
+        return JournalListing.select(journal.rows(), journal.accounts(), start, end, category);
     }
 
     public CorrectionTarget inspect(String spreadsheetId, String transactionId)

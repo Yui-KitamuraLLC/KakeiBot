@@ -5,6 +5,7 @@ import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -14,12 +15,14 @@ import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 
 import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
+import pro.eng.yui.app.kakeibot.domain.model.JournalListing;
 import pro.eng.yui.app.kakeibot.domain.model.JournalReport;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.EXPENSE;
 import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.REVENUE;
@@ -115,6 +118,55 @@ final class ViewReportTest {
         assertEquals(List.of("balance-sheet-1.png", "balance-sheet-2.png"),
                 balance.stream().map(ViewReportImages.Image::filename).toList());
         for (var image : List.of(trend.getFirst(), balance.getFirst(), balance.getLast())) {
+            var png = ImageIO.read(new ByteArrayInputStream(image.png()));
+            assertTrue(png.getWidth() > 700);
+            assertTrue(png.getHeight() > 150);
+        }
+    }
+
+    @Test
+    void journalFiltersBothSidesOfEffectiveEntriesWithinTheInclusivePeriod() {
+        var accounts = List.of(MasterAccount.CASH,
+                new MasterAccount("FOOD", "食費", MasterAccount.Kind.EXPENSE, false),
+                new MasterAccount("BANK", "普通預金", MasterAccount.Kind.DEPOSIT, true));
+        var entries = List.of(
+                entry("TRN-26100001", "2026-10-31", "FOOD", "CASH", 5),
+                entry("TRN-26110001", "2026-11-01", "BANK", "CASH", 90),
+                entry("FIX-26110001", "2026-12-01", "FOOD", "CASH", 25),
+                entry("TRN-26110002", "2026-11-30", "CASH", "FOOD", 100),
+                entry("TRN-26110003", "2026-11-30", "BANK", "CASH", 50),
+                entry("TRN-26120001", "2026-12-01", "FOOD", "CASH", 10))
+                .stream().collect(Collectors.toMap(JournalEntry::id, Function.identity()));
+
+        var listing = JournalListing.select(entries, accounts, PERIOD.start(), PERIOD.end(), "食費");
+        assertEquals("食費", listing.category());
+        assertEquals(List.of("TRN-26110001", "TRN-26110002"), listing.lines().stream().map(JournalListing.Line::id).toList());
+        assertEquals(25L, listing.lines().getFirst().amount());
+        assertEquals("食費", listing.lines().getFirst().debit());
+        assertEquals("食費", listing.lines().getLast().credit());
+        assertEquals(listing, JournalListing.select(entries, accounts, PERIOD.start(), PERIOD.end(), "FOOD"));
+        assertEquals(3, JournalListing.select(entries, accounts, PERIOD.start(), PERIOD.end(), "").lines().size());
+        assertThrows(IllegalArgumentException.class,
+                () -> JournalListing.select(entries, accounts, PERIOD.start(), PERIOD.end(), "不明"));
+    }
+
+    @Test
+    void journalOptionAndPngSupportEmptyAndPagedListings() throws Exception {
+        var options = KakeiCommands.definition().getSubcommands().stream().filter(sub -> sub.getName().equals("view"))
+                .findFirst().orElseThrow().getOptions();
+        assertEquals(List.of("type", "period", "category"), options.stream().map(option -> option.getName()).toList());
+        assertEquals("一覧", options.getFirst().getChoices().getFirst().getName());
+        assertEquals(KakeiCommands.JOURNAL_VIEW, options.getFirst().getChoices().getFirst().getAsString());
+        assertTrue(options.getLast().isAutoComplete());
+
+        var empty = JournalListing.select(Map.of(), List.of(MasterAccount.CASH), PERIOD.start(), PERIOD.end(), "CASH");
+        var single = ViewReportImages.journal(empty, PERIOD);
+        assertEquals(List.of("journal.png"), single.stream().map(ViewReportImages.Image::filename).toList());
+        var lines = IntStream.range(0, 28).mapToObj(index -> new JournalListing.Line("TRN-" + index, PERIOD.start(),
+                "食費", "現金", 300, index == 27 ? "長いメモ".repeat(11) : "", "Discord", false)).toList();
+        var pages = ViewReportImages.journal(new JournalListing("食費", lines), PERIOD);
+        assertEquals(List.of("journal-1.png", "journal-2.png"), pages.stream().map(ViewReportImages.Image::filename).toList());
+        for (var image : List.of(single.getFirst(), pages.getFirst(), pages.getLast())) {
             var png = ImageIO.read(new ByteArrayInputStream(image.png()));
             assertTrue(png.getWidth() > 700);
             assertTrue(png.getHeight() > 150);

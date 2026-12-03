@@ -701,12 +701,14 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         Predicate<MasterAccount.Kind> applicable = masterKinds(event);
+        boolean journalCategory = event.getSubcommandGroup() == null && "view".equals(event.getSubcommandName())
+                && "category".equals(event.getFocusedOption().getName());
         masterLoad.handle((accounts, failure) -> failure == null ? accounts : List.<MasterAccount>of())
                 .completeOnTimeout(List.of(), INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
                 .thenAccept(accounts -> event.replyChoices(accounts.stream()
-                        .filter(MasterAccount::enabled)
-                        .filter(entry -> applicable.test(entry.kind()))
-                        .filter(entry -> entry.name().toLowerCase(Locale.ROOT).contains(filter))
+                        .filter(entry -> journalCategory || entry.enabled() && applicable.test(entry.kind()))
+                        .filter(entry -> entry.name().toLowerCase(Locale.ROOT).contains(filter)
+                                || journalCategory && entry.id().toLowerCase(Locale.ROOT).contains(filter))
                         .limit(25).map(entry -> new Command.Choice(entry.name(), entry.id())).toList()).queue());
     }
 

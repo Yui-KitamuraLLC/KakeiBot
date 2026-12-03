@@ -14,6 +14,7 @@ import net.dv8tion.jda.api.interactions.commands.build.SubcommandGroupData;
 
 public final class KakeiCommands {
     static final String NAME = "kakei";
+    static final String JOURNAL_VIEW = "list";
     static final String SPREADSHEET_SECTION = "spreadsheet";
     static final List<Command.Choice> PLAN_TYPES = List.of(
             new Command.Choice("入金予定", "in"), new Command.Choice("支払予定", "out"));
@@ -29,7 +30,9 @@ public final class KakeiCommands {
                                         .setMaxLength(150)),
                         new SubcommandData("in", "収入の登録フォームを開く"),
                         new SubcommandData("move", "振替の登録フォームを開く"),
-                        new SubcommandData("view", "今後の予定・現預金と指定期間の帳票を確認する").addOptions(period(false)),
+                        new SubcommandData("view", "今後の予定・現預金と指定期間の帳票を確認する").addOptions(
+                                text("type", "表示する帳票", false).addChoice("一覧", JOURNAL_VIEW), period(false),
+                                masterOption("category", "仕訳帳を絞り込む科目（科目名または科目ID）", false)),
                         new SubcommandData("fix", "取引を取り消すか訂正する").addOptions(
                                 text("id", "取引ID", true)),
                         new SubcommandData("config", "家計簿の設定を開く").addOptions(
