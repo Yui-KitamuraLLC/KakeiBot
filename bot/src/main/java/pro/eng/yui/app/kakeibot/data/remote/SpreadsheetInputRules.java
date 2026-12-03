@@ -1,6 +1,7 @@
 package pro.eng.yui.app.kakeibot.data.remote;
 
 import java.util.Arrays;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.utils.data.DataArray;
@@ -51,6 +52,19 @@ final class SpreadsheetInputRules {
         }
     }
 
+    static String paymentFormula() {
+        return Choices.PAYMENT.formula().value();
+    }
+
+    static DataArray updatePaymentChoices(int sheetId) {
+        int column = Choices.PAYMENT.ordinal();
+        DataObject cell = DataObject.empty().put("userEnteredValue",
+                DataObject.empty().put("formulaValue", paymentFormula()));
+        return DataArray.empty().add(DataObject.empty().put("repeatCell", DataObject.empty()
+                .put("range", SpreadsheetReports.grid(sheetId, 1, 2, column, column + 1))
+                .put("cell", cell).put("fields", "userEnteredValue")));
+    }
+
     private static void rule(DataArray requests, int sheetId, int row, String type, boolean strict, boolean dropdown,
                              String message, String... values) {
         DataArray conditionValues = DataArray.empty();
@@ -66,14 +80,18 @@ final class SpreadsheetInputRules {
     }
 
     private enum Choices {
-        EXPENSE(Kind.EXPENSE), PAYMENT(Kind.CASH, Kind.DEPOSIT, Kind.CARD),
+        EXPENSE(Kind.EXPENSE), PAYMENT(Kind::isAccount),
         INCOME(Kind.INCOME), RECEIPT(Kind.CASH, Kind.DEPOSIT),
-        ACCOUNT(Kind.CASH, Kind.DEPOSIT, Kind.CARD, Kind.LOAN), CATEGORY(Kind.EXPENSE, Kind.INCOME);
+        ACCOUNT(Kind::isAccount), CATEGORY(Kind.EXPENSE, Kind.INCOME);
 
         private final String kinds;
 
         Choices(Kind... kinds) {
             this.kinds = Arrays.stream(kinds).map(Kind::label).collect(Collectors.joining("|"));
+        }
+
+        Choices(Predicate<Kind> allowed) {
+            this(Arrays.stream(Kind.values()).filter(allowed).toArray(Kind[]::new));
         }
 
         String range() {

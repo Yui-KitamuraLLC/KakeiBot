@@ -2,6 +2,8 @@
 
 const KKBOT_ENDPOINT = 'https://133.167.65.231/product/kkbot/v1/api';
 const KKBOT_FORM_RANGES = {out: 'D2:D7', in: 'D9:D14', move: 'D16:D20'};
+const KKBOT_ASSET_KINDS = ['現金', '預金'];
+const KKBOT_ACCOUNT_KINDS = [...KKBOT_ASSET_KINDS, 'カード未払金', '借入金'];
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('家計ぼっと')
@@ -128,8 +130,8 @@ function kkbotFixFields_(type, values, accounts) {
     change.amount = amount;
   }
   const kinds = {category: {out: ['費目'], in: ['収入科目']},
-    from: {out: ['現金', '預金', 'カード未払金'], move: ['現金', '預金', 'カード未払金', '借入金']},
-    to: {in: ['現金', '預金'], move: ['現金', '預金', 'カード未払金', '借入金']}};
+    from: {out: KKBOT_ACCOUNT_KINDS, move: KKBOT_ACCOUNT_KINDS},
+    to: {in: KKBOT_ASSET_KINDS, move: KKBOT_ACCOUNT_KINDS}};
   const fields = ['category', 'from', 'to'];
   fields.forEach((field, index) => {
     const value = String(values[index + 1]).trim();
@@ -251,13 +253,13 @@ function kkbotPayload_(book, type, values) {
   const accounts = master.getRange(2, 1, master.getLastRow() - 1, 5).getValues()
     .filter(row => row[4] === true);
   if (type === 'move') {
-    payload.from = kkbotAccount_(accounts, values[2], ['現金', '預金', 'カード未払金', '借入金']);
-    payload.to = kkbotAccount_(accounts, values[3], ['現金', '預金', 'カード未払金', '借入金']);
+    payload.from = kkbotAccount_(accounts, values[2], KKBOT_ACCOUNT_KINDS);
+    payload.to = kkbotAccount_(accounts, values[3], KKBOT_ACCOUNT_KINDS);
     payload.memo = String(values[4]).trim();
   } else {
     payload.category = kkbotAccount_(accounts, values[2], [type === 'out' ? '費目' : '収入科目']);
     const accountField = type === 'out' ? 'from' : 'to';
-    const kinds = type === 'out' ? ['現金', '預金', 'カード未払金'] : ['現金', '預金'];
+    const kinds = type === 'out' ? KKBOT_ACCOUNT_KINDS : KKBOT_ASSET_KINDS;
     payload[accountField] = kkbotAccount_(accounts, values[3], kinds);
     payload.counterparty = String(values[4]).trim();
     payload.memo = String(values[5]).trim();

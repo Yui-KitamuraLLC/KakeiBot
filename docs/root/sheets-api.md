@@ -4,6 +4,8 @@
 
 「手順」タブを追加できない環境でも、リポジトリのファイルを使って設定できる。[Code.gs](../../bot/src/main/resources/apps-script/Code.gs) · [appsscript.json](../../bot/src/main/resources/apps-script/appsscript.json)
 
+設定済みのシートで借入金などを支払元に使う場合は、シートに紐づく Apps Script の `Code.gs` を更新する。[最新版の Code.gs](../../bot/src/main/resources/apps-script/Code.gs)
+
 ## Bot の設定
 
 VPS では `/etc/kakeibot.env` に以下を設定する。

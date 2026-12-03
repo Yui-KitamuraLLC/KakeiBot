@@ -910,8 +910,7 @@ public final class KakeiInteractions extends ListenerAdapter {
     private static Predicate<MasterAccount.Kind> transactionMasterKinds(String command, String option) {
         return switch (command == null ? "" : command) {
             case "out" -> "category".equals(option) ? kind -> kind == MasterAccount.Kind.EXPENSE
-                    : kind -> kind == MasterAccount.Kind.CASH || kind == MasterAccount.Kind.DEPOSIT
-                            || kind == MasterAccount.Kind.CARD;
+                    : MasterAccount.Kind::isAccount;
             case "in" -> "category".equals(option) ? kind -> kind == MasterAccount.Kind.INCOME
                     : kind -> kind == MasterAccount.Kind.CASH || kind == MasterAccount.Kind.DEPOSIT;
             case "move" -> MasterAccount.Kind::isAccount;

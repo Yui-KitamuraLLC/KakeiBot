@@ -50,7 +50,10 @@ final class DiscordJournalTest {
         assertEquals(List.of("SALARY"), choiceIds(income, 1));
         assertEquals(List.of("FOOD"), choiceIds(expense, 1));
         assertEquals(List.of("CASH", "DEPOSIT"), choiceIds(income, 2));
-        assertEquals(List.of("CASH", "DEPOSIT", "CARD"), choiceIds(expense, 2));
+        assertEquals(List.of("CASH", "DEPOSIT", "CARD", "LOAN"), choiceIds(expense, 2));
+        Modal correction = JournalInteractions.correctionModal("fix",
+                TransactionForm.accountChoices(Type.OUT, master));
+        assertEquals(choiceIds(expense, 2), choiceIds(correction, 2));
         assertEquals("振替元", transfer.getComponents().get(1).asLabel().getLabel());
         assertEquals("振替先", transfer.getComponents().get(2).asLabel().getLabel());
         assertEquals(List.of("CASH", "DEPOSIT", "CARD", "LOAN"), choiceIds(transfer, 1));

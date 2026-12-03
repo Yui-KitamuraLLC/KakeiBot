@@ -122,12 +122,19 @@ public final class GoogleSheets {
             String spreadsheet = SHEETS_URL + id;
             String token = accessToken(READ_ONLY_SCOPE);
             Map<String, SpreadsheetReports.Tab> tabs = readTabs(spreadsheet, token);
-            if (tabs.containsKey(SpreadsheetInputRules.TITLE)) {
-                String markerRange = encode("'" + SpreadsheetInputRules.TITLE + "'!A1");
-                DataArray values = read(spreadsheet + "/values/" + markerRange, token)
+            SpreadsheetReports.Tab choices = tabs.get(SpreadsheetInputRules.TITLE);
+            if (choices != null) {
+                String range = encode("'" + SpreadsheetInputRules.TITLE + "'!A1:B2");
+                DataArray values = read(spreadsheet + "/values/" + range + "?valueRenderOption=FORMULA", token)
                         .optArray("values").orElseGet(DataArray::empty);
                 if (values.isEmpty() || !SpreadsheetInputRules.MARKER.equals(values.getArray(0).getString(0, ""))) {
                     throw new IOException("既存の「入力候補」タブと名前が重複しています。");
+                }
+                String paymentFormula = values.length() > 1 ? values.getArray(1).getString(1, "") : "";
+                if (!SpreadsheetInputRules.paymentFormula().equals(paymentFormula)
+                        && batchUpdate(spreadsheet, accessToken(WRITE_SCOPE),
+                                SpreadsheetInputRules.updatePaymentChoices(choices.id())) != 200) {
+                    throw new IOException("支払元の入力候補を更新できませんでした。Bot の編集権限を確認してください。");
                 }
                 return;
             }

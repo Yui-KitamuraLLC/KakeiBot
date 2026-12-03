@@ -51,8 +51,7 @@ public record JournalSubmission(UUID operationId, Type type, LocalDate date, lon
         switch (type) {
             case OUT -> {
                 debit = account(accounts, category, kind -> kind == Kind.EXPENSE, "費目").id();
-                credit = account(accounts, from, kind -> kind == Kind.CASH || kind == Kind.DEPOSIT
-                        || kind == Kind.CARD, "支払元").id();
+                credit = account(accounts, from, Kind::isAccount, "支払元").id();
             }
             case IN -> {
                 debit = account(accounts, to, kind -> kind == Kind.CASH || kind == Kind.DEPOSIT, "入金先").id();

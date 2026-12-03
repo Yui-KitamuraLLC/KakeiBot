@@ -105,7 +105,7 @@ final class SpreadsheetInitializerTest {
         assertEquals(SpreadsheetInputRules.MARKER, value(rows, 1, 1).getString("stringValue"));
         String paymentChoices = value(rows, 2, 2).getString("formulaValue");
         assertTrue(paymentChoices.contains("'科目マスタ'!E2:E=TRUE"));
-        assertTrue(paymentChoices.contains("^(現金|預金|カード未払金)$"));
+        assertTrue(paymentChoices.contains("^(現金|預金|カード未払金|借入金)$"));
         assertTrue(batch.getObject(2).getObject("addProtectedRange").getObject("protectedRange")
                 .getArray("unprotectedRanges").isEmpty());
 
@@ -128,6 +128,17 @@ final class SpreadsheetInitializerTest {
         assertTrue(payment.getBoolean("showCustomUi") && !payment.getBoolean("strict"));
         assertEquals("='入力候補'!$B$2:$B", payment.getObject("condition").getArray("values")
                 .getObject(0).getString("userEnteredValue"));
+    }
+
+    @Test
+    void updatesOnlyThePaymentFormulaInAnExistingChoicesTab() {
+        DataArray updates = SpreadsheetInputRules.updatePaymentChoices(2);
+        assertEquals(1, updates.length());
+        DataObject update = updates.getObject(0).getObject("repeatCell");
+        assertEquals(SpreadsheetReports.grid(2, 1, 2, 1, 2).toMap(), update.getObject("range").toMap());
+        assertEquals("userEnteredValue", update.getString("fields"));
+        assertEquals(SpreadsheetInputRules.paymentFormula(),
+                update.getObject("cell").getObject("userEnteredValue").getString("formulaValue"));
     }
 
     private static DataObject value(DataArray rows, int row, int column) {

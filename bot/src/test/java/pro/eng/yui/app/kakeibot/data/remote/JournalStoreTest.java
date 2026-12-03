@@ -118,12 +118,15 @@ final class JournalStoreTest {
         });
         var request = submission(UUID.randomUUID(), 1200);
         var discord = store.registerWithAccounts("linked", "discord-user", request, "Discord").entry();
-        var sheetRequest = submission(UUID.randomUUID(), 1200);
+        var sheetRequest = new JournalSubmission(UUID.randomUUID(), Type.OUT, request.date(),
+                1200, "FOOD", "LOAN", "", "", "");
         var sheet = store.register("linked", "sheet-user", sheetRequest, "スプレッドシート");
         assertEquals("TRN-26120001", discord.id());
         assertEquals("TRN-26120002", sheet.id());
         assertEquals("Discord", discord.source());
         assertEquals("スプレッドシート", sheet.source());
+        assertEquals("FOOD", sheet.debit());
+        assertEquals("LOAN", sheet.credit());
         assertEquals(discord, store.registerWithAccounts("linked", "discord-user", request, "Discord").entry());
         assertEquals(sheet, store.register("linked", "sheet-user", sheetRequest, "スプレッドシート"));
         assertEquals(List.of(discord, sheet), store.findByDateRange("linked", request.date(), request.date()));
@@ -240,7 +243,7 @@ final class JournalStoreTest {
         assertThrows(JournalStore.OperationConflict.class,
                 () -> store.register("book", "user", changedLink, "Discord"));
         var target = store.inspect("book", original.id());
-        var update = new Correction(800L, "TRANSPORT", "", "", null);
+        var update = new Correction(800L, "TRANSPORT", "LOAN", "", null);
         UUID correctionId = UUID.randomUUID();
         assertThrows(IllegalArgumentException.class, () -> store.amend("book", "editor", UUID.randomUUID(),
                 original.id(), target.snapshot(), new Correction(-1L, "", "", "", null)));
@@ -253,6 +256,7 @@ final class JournalStoreTest {
         assertEquals(original.memo(), revised.memo());
         assertEquals(original.receiptUrl(), revised.receiptUrl());
         assertEquals("TRANSPORT", revised.debit());
+        assertEquals("LOAN", revised.credit());
         assertEquals(BigInteger.valueOf(800), store.spending("book", original.date(), original.date()).total());
         assertThrows(JournalStore.TransactionChanged.class, () -> store.amend("book", "editor", UUID.randomUUID(),
                 original.id(), target.snapshot(), null));

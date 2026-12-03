@@ -100,8 +100,7 @@ final class TransactionForm {
             case IN -> List.of(accounts(master, "category", "収入科目", kind -> kind == Kind.INCOME),
                     accounts(master, "to", "入金先", kind -> kind == Kind.CASH || kind == Kind.DEPOSIT));
             case OUT -> List.of(accounts(master, "category", "費目", kind -> kind == Kind.EXPENSE),
-                    accounts(master, "from", "支払元",
-                            kind -> kind == Kind.CASH || kind == Kind.DEPOSIT || kind == Kind.CARD));
+                    accounts(master, "from", "支払元", Kind::isAccount));
             case MOVE -> List.of(accounts(master, "from", "振替元", Kind::isAccount),
                     accounts(master, "to", "振替先", Kind::isAccount));
             default -> throw new IllegalArgumentException("取引種別を確認してください。");

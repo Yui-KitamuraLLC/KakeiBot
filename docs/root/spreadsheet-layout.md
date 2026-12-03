@@ -103,7 +103,7 @@ Bot は連携設定時と既存の連携先の起動時に、編集権限があ�
 | `PENSION` | 年金 | 収益 |
 | `BENEFITS` | 給付金 | 収益 |
 
-管理者は `/kakei config section:accounts` で口座を、`/kakei config section:categories` で費目・収入科目を追加する。Bot は科目IDを発行し、指定された区分から分類を決める。入力候補には有効な科目だけを出す。支払元は現金・預金・カード未払金、入金先は現金・預金、振替元・振替先は借入金を含む口座が対象。候補には科目名を表示し、選択時に科目IDを渡す。[Discord コマンド定義](commands.md#設定項目)
+管理者は `/kakei config section:accounts` で口座を、`/kakei config section:categories` で費目・収入科目を追加する。Bot は科目IDを発行し、指定された区分から分類を決める。入力候補には有効な科目だけを出す。支払元・振替元・振替先は資産・負債科目が対象で、入金先は現金・預金が対象。負債科目を支払元に選ぶと、その負債残高を増やす。候補には科目名を表示し、選択時に科目IDを渡す。[Discord コマンド定義](commands.md#設定項目)
 
 ## 連携先の照合
 
