@@ -48,8 +48,12 @@ final class TransactionForm {
     }
 
     static String modalId(Type type, String book, String receiptMessage) {
-        return actionId(type) + ":" + UUID.nameUUIDFromBytes(book.getBytes(StandardCharsets.UTF_8))
+        return actionId(type) + ":" + bookKey(book)
                 + receiptSuffix(receiptMessage);
+    }
+
+    static String bookKey(String book) {
+        return UUID.nameUUIDFromBytes(book.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     private static String receiptSuffix(String receiptMessage) {
@@ -62,30 +66,19 @@ final class TransactionForm {
     }
 
     static Modal create(Type type, String book, String receiptMessage, List<MasterAccount> master) {
-        if (master.isEmpty()) {
-            throw new IllegalArgumentException("科目マスタを読み込めませんでした。連携先を確認してください。");
-        }
+        return create(type, modalId(type, book, receiptMessage), !receiptMessage.isEmpty(), accountChoices(type, master));
+    }
+
+    static Modal create(Type type, String modalId, boolean hasReceipt, List<AccountChoice> fields) {
         String title = switch (type) {
             case IN -> "収入を登録";
-            case OUT -> receiptMessage.isEmpty() ? "支出を登録" : "レシート付き支出を登録";
+            case OUT -> hasReceipt ? "レシート付き支出を登録" : "支出を登録";
             case MOVE -> "振替を登録";
             default -> throw new IllegalArgumentException("取引種別を確認してください。");
         };
-        var form = Modal.create(modalId(type, book, receiptMessage), title)
+        var form = Modal.create(modalId, title)
                 .addComponents(Label.of("金額（円）", text("amount", TextInputStyle.SHORT, true, 15)));
-        switch (type) {
-            case IN -> form.addComponents(
-                    accountField(master, "category", "収入科目", kind -> kind == Kind.INCOME),
-                    accountField(master, "to", "入金先", kind -> kind == Kind.CASH || kind == Kind.DEPOSIT));
-            case OUT -> form.addComponents(
-                    accountField(master, "category", "費目", kind -> kind == Kind.EXPENSE),
-                    accountField(master, "from", "支払元",
-                            kind -> kind == Kind.CASH || kind == Kind.DEPOSIT || kind == Kind.CARD));
-            case MOVE -> form.addComponents(
-                    accountField(master, "from", "振替元", Kind::isAccount),
-                    accountField(master, "to", "振替先", Kind::isAccount));
-            default -> throw new IllegalArgumentException("取引種別を確認してください。");
-        }
+        fields.forEach(field -> form.addComponents(field.label(true)));
         return form
                 .addComponents(
                         Label.of("取引日", "YYYY-MM-DD（空欄は JST の当日）",
@@ -96,17 +89,49 @@ final class TransactionForm {
 
     static Label accountField(List<MasterAccount> master, String id, String label, Predicate<Kind> allowed) {
         var choices = master.stream().filter(account -> account.enabled() && allowed.test(account.kind())).toList();
-        if (choices.isEmpty()) {
-            throw new IllegalArgumentException("選択できる" + label + "がありません。科目マスタを確認してください。");
-        }
         if (choices.size() > SelectMenu.OPTIONS_MAX_AMOUNT) {
             return Label.of(label, "科目マスタの科目IDを入力してください。", text(id, TextInputStyle.SHORT, true, 80));
         }
-        var menu = StringSelectMenu.create(id).setRequired(true);
-        for (MasterAccount account : choices) {
-            menu.addOption(account.name(), account.id(), account.kind().label() + " / " + account.id());
+        return new AccountChoice(id, label, choices).label(true);
+    }
+
+    static List<AccountChoice> accountChoices(Type type, List<MasterAccount> master) {
+        return switch (type) {
+            case IN -> List.of(accounts(master, "category", "収入科目", kind -> kind == Kind.INCOME),
+                    accounts(master, "to", "入金先", kind -> kind == Kind.CASH || kind == Kind.DEPOSIT));
+            case OUT -> List.of(accounts(master, "category", "費目", kind -> kind == Kind.EXPENSE),
+                    accounts(master, "from", "支払元",
+                            kind -> kind == Kind.CASH || kind == Kind.DEPOSIT || kind == Kind.CARD));
+            case MOVE -> List.of(accounts(master, "from", "振替元", Kind::isAccount),
+                    accounts(master, "to", "振替先", Kind::isAccount));
+            default -> throw new IllegalArgumentException("取引種別を確認してください。");
+        };
+    }
+
+    private static AccountChoice accounts(List<MasterAccount> master, String id, String title, Predicate<Kind> allowed) {
+        return new AccountChoice(id, title,
+                master.stream().filter(account -> account.enabled() && allowed.test(account.kind())).toList());
+    }
+
+    record AccountChoice(String id, String title, List<MasterAccount> choices) {
+        AccountChoice withChoices(List<MasterAccount> accounts) {
+            return new AccountChoice(id, title, accounts);
         }
-        return Label.of(label, menu.build());
+
+        Label label(boolean required) {
+            if (choices.isEmpty()) {
+                throw new IllegalArgumentException("選択できる" + title + "がありません。科目マスタを確認してください。");
+            }
+            if (choices.size() > SelectMenu.OPTIONS_MAX_AMOUNT) {
+                throw new IllegalArgumentException(title + "の表示範囲を選んでください。");
+            }
+            var menu = StringSelectMenu.create(id).setRequired(required).setMinValues(required ? 1 : 0);
+            for (MasterAccount account : choices) {
+                menu.addOption(account.name(), account.id(), account.kind().label() + " / " + account.id());
+            }
+            return required ? Label.of(title, menu.build())
+                    : Label.of("訂正後の" + title, "変更する場合のみ選択", menu.build());
+        }
     }
 
     static JournalSubmission submission(ModalInteractionEvent event, Type type, String receiptUrl) {

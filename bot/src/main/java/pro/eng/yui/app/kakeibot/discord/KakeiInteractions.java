@@ -6,6 +6,7 @@ import java.text.NumberFormat;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -15,13 +16,16 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
 import net.dv8tion.jda.api.components.label.Label;
+import net.dv8tion.jda.api.components.selections.SelectMenu;
 import net.dv8tion.jda.api.components.textinput.TextInput;
 import net.dv8tion.jda.api.components.textinput.TextInputStyle;
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
@@ -50,6 +54,7 @@ import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.Plan;
+import pro.eng.yui.app.kakeibot.discord.TransactionForm.AccountChoice;
 
 public final class KakeiInteractions extends ListenerAdapter {
     private static final String OPEN_SPREADSHEET = "kakei:config:spreadsheet";
@@ -61,6 +66,7 @@ public final class KakeiInteractions extends ListenerAdapter {
     private static final String SAVE_USERS = "kakei:config:users:save";
     private static final String ADD_ACCOUNT = "kakei:config:accounts:add";
     private static final String ADD_CATEGORY = "kakei:config:categories:add";
+    private static final String ACCOUNT_PAGE = "kakei:page:";
     private static final String SPREADSHEET_INPUT = "spreadsheet";
     private static final String ADMIN_ONLY = "設定を開けるのは管理者だけです。";
     private static final String USER_NOT_ALLOWED = "家計ぼっとの利用が許可されていません。";
@@ -93,7 +99,7 @@ public final class KakeiInteractions extends ListenerAdapter {
         this.journalInteractions = new JournalInteractions(spreadsheet, googleSheets, journal, planStore);
         this.receiptChannel = receiptChannel;
         this.receipts = new ReceiptInteractions(this::mayUse, receiptChannel::matches,
-                (user, request) -> registerTransaction(user, request, true, null));
+                this::registerReceipt);
         this.spreadsheetLink = new SpreadsheetLink(spreadsheet, googleSheets);
         this.plans = new PlanInteractions(planStore, spreadsheet, googleSheets);
         this.planAlertConfig = new PlanAlertConfig(planStore, this::mayUse);
@@ -229,8 +235,90 @@ public final class KakeiInteractions extends ListenerAdapter {
     }
 
     private <T extends IModalCallback & IReplyCallback> void openTransaction(T event, Type type, String receiptMessage) {
-        openRegistrationForm(event, true, TransactionForm.openId(type, receiptMessage),
-                (book, accounts) -> TransactionForm.create(type, book, receiptMessage, accounts));
+        openTransaction(event, type, TransactionForm.openId(type, receiptMessage), receiptMessage, false, AccountPages.FIRST);
+    }
+
+    private <T extends IModalCallback & IReplyCallback> void openTransaction(
+            T event, Type type, String sourceAction, String receiptMessage, boolean receiptPost, AccountPages pages) {
+        String retry = AccountPages.FIRST.equals(pages) ? sourceAction : pages.buttonId(sourceAction);
+        openRegistrationPrompt(event, true, retry, (book, master) -> {
+            if (master.isEmpty()) {
+                throw new IllegalArgumentException("科目マスタを読み込めませんでした。連携先を確認してください。");
+            }
+            String modalId = receiptPost ? ReceiptInteractions.modalId(sourceAction, book)
+                    : TransactionForm.modalId(type, book, receiptMessage);
+            return accountPrompt(sourceAction, TransactionForm.accountChoices(type, master), pages,
+                    fields -> TransactionForm.create(type, modalId, !receiptMessage.isEmpty(), fields));
+        });
+    }
+
+    static RegistrationPrompt accountPrompt(String sourceAction, List<AccountChoice> fields, AccountPages pages,
+                                            Function<List<AccountChoice>, Modal> createForm) {
+        int limit = SelectMenu.OPTIONS_MAX_AMOUNT;
+        if (fields.stream().noneMatch(field -> field.choices().size() > limit)) {
+            return RegistrationPrompt.form(createForm.apply(fields));
+        }
+        List<AccountChoice> visible = new ArrayList<>();
+        List<Button> previous = new ArrayList<>();
+        List<Button> next = new ArrayList<>();
+        List<String> previews = new ArrayList<>();
+        for (int index = 0; index < fields.size(); index++) {
+            AccountChoice field = fields.get(index);
+            int count = field.choices().size();
+            int lastPage = Math.max(0, (count - 1) / limit);
+            int current = Math.min(pages.at(index), lastPage);
+            int start = current * limit;
+            int end = Math.min(start + limit, count);
+            var choices = field.choices().subList(start, end);
+            visible.add(field.withChoices(choices));
+            if (lastPage == 0 || pages.open()) {
+                continue;
+            }
+            if (current > 0) {
+                previous.add(Button.secondary(pages.with(index, current - 1).buttonId(sourceAction), "前の" + field.title()));
+            }
+            if (current < lastPage) {
+                next.add(Button.secondary(pages.with(index, current + 1).buttonId(sourceAction), "次の" + field.title()));
+            }
+            String range = field.title() + " " + (start + 1) + "〜" + end + "件目（全" + count + "件）";
+            String names = choices.stream().map(account -> bounded(account.name(), 34)).collect(Collectors.joining("、"));
+            previews.add(range + "\n" + names);
+        }
+        if (pages.open()) {
+            return RegistrationPrompt.form(createForm.apply(visible));
+        }
+        previous.add(Button.primary(new AccountPages(pages.first(), pages.second(), true).buttonId(sourceAction),
+                "この範囲のフォームを開く"));
+        previous.addAll(next);
+        return new RegistrationPrompt(null, String.join("\n\n", previews), previous);
+    }
+
+    private static String bounded(String name, int limit) {
+        if (name.length() <= limit) {
+            return name;
+        }
+        int end = limit - 1;
+        if (Character.isHighSurrogate(name.charAt(end - 1))) {
+            end--;
+        }
+        return name.substring(0, end) + "…";
+    }
+
+    record AccountPages(int first, int second, boolean open) {
+        static final AccountPages FIRST = new AccountPages(0, 0, false);
+
+        int at(int index) {
+            return index == 0 ? first : second;
+        }
+
+        AccountPages with(int index, int page) {
+            return index == 0 ? new AccountPages(page, second, false) : new AccountPages(first, page, false);
+        }
+
+        String buttonId(String sourceAction) {
+            return ACCOUNT_PAGE + Integer.toString(first, 36) + ":" + Integer.toString(second, 36) + ":"
+                    + (open ? "1:" : "0:") + sourceAction;
+        }
     }
 
     private <T extends IModalCallback & IReplyCallback> void openPlanAdd(T event, Plan.Type type) {
@@ -240,6 +328,19 @@ public final class KakeiInteractions extends ListenerAdapter {
 
     private <T extends IModalCallback & IReplyCallback> void openRegistrationForm(
             T event, boolean needsMaster, String buttonId, BiFunction<String, List<MasterAccount>, Modal> createForm) {
+        openRegistrationPrompt(event, needsMaster, buttonId,
+                (book, accounts) -> RegistrationPrompt.form(createForm.apply(book, accounts)));
+    }
+
+    record RegistrationPrompt(Modal modal, String text, List<Button> buttons) {
+        static RegistrationPrompt form(Modal modal) {
+            return new RegistrationPrompt(modal, "", List.of());
+        }
+    }
+
+    private <T extends IModalCallback & IReplyCallback> void openRegistrationPrompt(
+            T event, boolean needsMaster, String buttonId,
+            BiFunction<String, List<MasterAccount>, RegistrationPrompt> createPrompt) {
         String book;
         try {
             book = spreadsheet.currentId();
@@ -252,17 +353,25 @@ public final class KakeiInteractions extends ListenerAdapter {
             return;
         }
         var accounts = needsMaster ? masterAccounts(book) : CompletableFuture.completedFuture(List.<MasterAccount>of());
-        var form = accounts.thenApply(master -> createForm.apply(book, master));
-        form.copy().completeOnTimeout(null, INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-                .whenComplete((modal, failure) -> {
+        var prompt = accounts.thenApply(master -> createPrompt.apply(book, master));
+        prompt.copy().completeOnTimeout(null, INTERACTION_LOAD_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .whenComplete((ready, failure) -> {
                     if (failure != null) {
                         event.reply(registrationFormError(failure)).setEphemeral(true).queue();
-                    } else if (modal != null) {
-                        event.replyModal(modal).queue();
+                    } else if (ready != null) {
+                        if (ready.modal() != null) {
+                            event.replyModal(ready.modal()).queue();
+                        } else {
+                            event.reply(ready.text()).addComponents(ActionRow.of(ready.buttons()))
+                                    .setAllowedMentions(List.of()).setEphemeral(true).queue();
+                        }
                     } else {
-                        event.deferReply(true).queue(hook -> form.whenComplete((ready, loadFailure) -> {
+                        event.deferReply(true).queue(hook -> prompt.whenComplete((loaded, loadFailure) -> {
                             if (loadFailure != null) {
                                 hook.editOriginal(registrationFormError(loadFailure)).queue();
+                            } else if (loaded.modal() == null) {
+                                hook.editOriginal(loaded.text()).setComponents(ActionRow.of(loaded.buttons()))
+                                        .setAllowedMentions(List.of()).queue();
                             } else {
                                 var button = Button.primary(buttonId, "登録フォームを開く");
                                 hook.editOriginal("入力候補を読み込みました。")
@@ -300,7 +409,8 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
         event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
             String error = receiptMessage.isEmpty() ? null : verifyReceipt(event.getMessageChannel(), receiptMessage);
-            String response = error == null ? registerTransaction(userId, request, false, formId).message() : error;
+            String response = error == null ? registerTransaction(userId, request, false,
+                    id -> formId.equals(TransactionForm.modalId(type, id, receiptMessage))).message() : error;
             hook.editOriginal(response).setAllowedMentions(List.of()).queue();
         }));
     }
@@ -340,14 +450,19 @@ public final class KakeiInteractions extends ListenerAdapter {
         }
     }
 
+    private ReceiptInteractions.RegistrationResult registerReceipt(String userId, JournalSubmission request, String bookKey) {
+        return registerTransaction(userId, request, bookKey.isEmpty(),
+                id -> bookKey.isEmpty() || bookKey.equals(TransactionForm.bookKey(id)));
+    }
+
     private ReceiptInteractions.RegistrationResult registerTransaction(String userId, JournalSubmission request,
-                                                                        boolean resolveNames, String formId) {
+                                                                        boolean resolveNames, Predicate<String> matchesBook) {
         try {
             String id = spreadsheet.currentId();
             if (id.isEmpty()) {
                 return failedRegistration("先にスプレッドシートの連携先を設定してください。");
             }
-            if (formId != null && !formId.equals(TransactionForm.modalId(request.type(), id, TransactionForm.receiptMessage(formId)))) {
+            if (!matchesBook.test(id)) {
                 return failedRegistration("連携先が変わりました。登録フォームを開き直してください。");
             }
             if (resolveNames) {
@@ -361,8 +476,7 @@ public final class KakeiInteractions extends ListenerAdapter {
             } catch (IOException failure) {
                 registration = journal.registerWithAccounts(id, userId, request, "Discord");
             }
-            return new ReceiptInteractions.RegistrationResult(true,
-                    registrationMessage(registration.entry(), registration.accounts()));
+            return new ReceiptInteractions.RegistrationResult(true, registrationMessage(registration.entry(), registration.accounts()));
         } catch (IllegalArgumentException failure) {
             return failedRegistration(failure.getMessage());
         } catch (JournalStore.OperationConflict failure) {
@@ -421,6 +535,25 @@ public final class KakeiInteractions extends ListenerAdapter {
     @Override
     public void onButtonInteraction(ButtonInteractionEvent event) {
         String action = event.getComponentId();
+        if (action.startsWith(ACCOUNT_PAGE)) {
+            String[] parts = action.substring(ACCOUNT_PAGE.length()).split(":", 4);
+            if (parts.length != 4 || !parts[0].matches("[0-9a-z]{1,6}") || !parts[1].matches("[0-9a-z]{1,6}")
+                    || !parts[2].matches("[01]")) {
+                event.reply("フォームを開き直してください。").setEphemeral(true).queue();
+                return;
+            }
+            var pages = new AccountPages(Integer.parseInt(parts[0], 36), Integer.parseInt(parts[1], 36), "1".equals(parts[2]));
+            if (JournalInteractions.isCorrectionEdit(parts[3])) {
+                journalInteractions.correctionButton(event, parts[3], pages, mayUse(event.getUser().getId()));
+            } else {
+                openTransactionButton(event, parts[3], pages);
+            }
+            return;
+        }
+        if (ReceiptInteractions.isReceiptAction(action)) {
+            openTransactionButton(event, action, AccountPages.FIRST);
+            return;
+        }
         if (PlanInteractions.OPEN_ADD_IN.equals(action)) {
             if (mayUse(event.getUser().getId())) {
                 openPlanAdd(event, Plan.Type.IN);
@@ -488,6 +621,31 @@ public final class KakeiInteractions extends ListenerAdapter {
             planAlertConfig.open(event);
         } else {
             openMasterForm(event, ADD_ACCOUNT.equals(action));
+        }
+    }
+
+    private void openTransactionButton(ButtonInteractionEvent event, String sourceAction, AccountPages pages) {
+        String user = event.getUser().getId();
+        if (ReceiptInteractions.isReceiptAction(sourceAction)) {
+            String buttonId = ReceiptInteractions.buttonId(sourceAction);
+            String message = receipts.sourceMessageId(buttonId, user, event.getChannel().getId());
+            if (message == null) {
+                event.reply(ReceiptInteractions.NOT_ALLOWED).setEphemeral(true).queue();
+                return;
+            }
+            String action = sourceAction.equals(event.getComponentId()) && !event.getMessage().isEphemeral()
+                    ? ReceiptInteractions.withPrompt(buttonId, event.getMessageIdLong()) : sourceAction;
+            openTransaction(event, Type.OUT, action, message, true, pages);
+            return;
+        }
+        String message = TransactionForm.receiptMessage(sourceAction);
+        Type type = TransactionForm.actionType(sourceAction);
+        if (type == null || !sourceAction.equals(TransactionForm.openId(type, message))) {
+            event.reply("取引の登録フォームを開き直してください。").setEphemeral(true).queue();
+        } else if (!mayUse(user)) {
+            event.reply(USER_NOT_ALLOWED).setEphemeral(true).queue();
+        } else {
+            openTransaction(event, type, sourceAction, message, false, pages);
         }
     }
 

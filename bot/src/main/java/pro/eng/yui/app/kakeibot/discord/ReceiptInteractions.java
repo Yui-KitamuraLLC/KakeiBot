@@ -2,21 +2,15 @@ package pro.eng.yui.app.kakeibot.discord;
 
 import java.time.format.DateTimeParseException;
 import java.util.List;
-import java.util.function.BiFunction;
 import java.util.function.Predicate;
 
 import net.dv8tion.jda.api.components.actionrow.ActionRow;
 import net.dv8tion.jda.api.components.buttons.Button;
-import net.dv8tion.jda.api.components.label.Label;
-import net.dv8tion.jda.api.components.textinput.TextInput;
-import net.dv8tion.jda.api.components.textinput.TextInputStyle;
 import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
-import net.dv8tion.jda.api.events.interaction.component.ButtonInteractionEvent;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.Interaction;
-import net.dv8tion.jda.api.modals.Modal;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,17 +20,23 @@ import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 final class ReceiptInteractions extends ListenerAdapter {
     private static final Logger LOG = LoggerFactory.getLogger(ReceiptInteractions.class);
     private static final String START = "kakei:receipt:";
+    private static final String MODAL = "kakei:r:";
     private static final String BUTTON = "支出記帳開始";
-    private static final String NOT_ALLOWED = "設定済みのレシート受付チャンネルで、画像を投稿した利用許可済みのユーザーが記帳できます。";
+    static final String NOT_ALLOWED = "設定済みのレシート受付チャンネルで、画像を投稿した利用許可済みのユーザーが記帳できます。";
 
     private final Predicate<String> mayUse;
     private final Predicate<String> receiptChannel;
-    private final BiFunction<String, JournalSubmission, RegistrationResult> register;
+    private final Registration register;
+
+    @FunctionalInterface
+    interface Registration {
+        RegistrationResult register(String user, JournalSubmission request, String bookKey);
+    }
 
     record RegistrationResult(boolean registered, String message) {}
 
     ReceiptInteractions(Predicate<String> mayUse, Predicate<String> receiptChannel,
-                        BiFunction<String, JournalSubmission, RegistrationResult> register) {
+                        Registration register) {
         this.mayUse = mayUse;
         this.receiptChannel = receiptChannel;
         this.register = register;
@@ -68,44 +68,32 @@ final class ReceiptInteractions extends ListenerAdapter {
     }
 
     @Override
-    public void onButtonInteraction(ButtonInteractionEvent event) {
-        String id = event.getComponentId();
-        if (!id.startsWith(START)) {
-            return;
-        }
-        if (sourceMessageId(id, event.getUser().getId(), event.getChannel().getId()) == null) {
-            event.reply(NOT_ALLOWED).setEphemeral(true).queue();
-            return;
-        }
-        event.replyModal(Modal.create(id, "レシートの支出記帳")
-                .addComponents(
-                        field("amount", "金額（円）", 15, true, TextInputStyle.SHORT),
-                        field("category", "費目（名前または科目ID）", 80, true, TextInputStyle.SHORT),
-                        field("from", "支払元（名前または科目ID）", 80, true, TextInputStyle.SHORT),
-                        field("date", "取引日（YYYY-MM-DD、空欄なら今日）", 10, false, TextInputStyle.SHORT),
-                        field("memo", "メモ", 1000, false, TextInputStyle.PARAGRAPH))
-                .build()).queue();
-    }
-
-    @Override
     public void onModalInteraction(ModalInteractionEvent event) {
         String id = event.getModalId();
-        if (!id.startsWith(START)) {
+        if (id.startsWith(MODAL)) {
+            id = START + id.substring(MODAL.length());
+        }
+        if (!isReceiptAction(id)) {
             return;
         }
         String user = event.getUser().getId();
-        String messageId = sourceMessageId(id, user, event.getChannel().getId());
+        String[] parts = id.substring(START.length()).split(":", 4);
+        String sourceAction = buttonId(id);
+        String bookKey = parts.length >= 3 ? parts[2] : "";
+        String messageId = sourceMessageId(sourceAction, user, event.getChannel().getId());
         if (messageId == null) {
             event.reply(NOT_ALLOWED).setEphemeral(true).queue();
             return;
         }
         JournalSubmission request;
+        long promptId;
         try {
+            promptId = parts.length == 4 ? Long.parseUnsignedLong(parts[3], 36) : 0;
             String date = JournalInteractions.value(event, "date");
             request = new JournalSubmission(KakeiInteractions.discordOperationId(messageId), JournalSubmission.Type.OUT,
                     date.isEmpty() ? null : KakeiInteractions.parseDate(date),
                     JournalInteractions.amount(JournalInteractions.value(event, "amount"), false),
-                    JournalInteractions.value(event, "category"), JournalInteractions.value(event, "from"), "", "",
+                    TransactionForm.value(event, "category"), TransactionForm.value(event, "from"), "", "",
                     JournalInteractions.value(event, "memo"), receiptUrl(event, messageId));
         } catch (DateTimeParseException failure) {
             event.reply("日付は YYYY-MM-DD 形式で指定してください。").setEphemeral(true).queue();
@@ -114,15 +102,27 @@ final class ReceiptInteractions extends ListenerAdapter {
             event.reply(failure.getMessage()).setEphemeral(true).queue();
             return;
         }
-        Message prompt = event.getMessage();
         event.deferReply(false).queue(hook -> Thread.startVirtualThread(() -> {
-            RegistrationResult result = register.apply(user, request);
+            RegistrationResult result = register.register(user, request, bookKey);
             hook.editOriginal(result.message()).setAllowedMentions(List.of()).queue();
-            if (result.registered() && prompt != null) {
-                prompt.editMessageComponents(List.of()).queue(ignored -> {},
-                        failure -> LOG.debug("Could not remove the receipt button.", failure));
+            if (result.registered()) {
+                if (promptId == 0) {
+                    removeButton(event.getMessage(), sourceAction);
+                } else {
+                    event.getChannel().retrieveMessageById(promptId)
+                            .queue(prompt -> removeButton(prompt, sourceAction),
+                                    failure -> LOG.debug("Could not retrieve the receipt prompt.", failure));
+                }
             }
         }));
+    }
+
+    private static void removeButton(Message prompt, String buttonId) {
+        if (prompt != null && prompt.getComponentTree().find(Button.class,
+                button -> buttonId.equals(button.getCustomId())).isPresent()) {
+            prompt.editMessageComponents(List.of()).queue(ignored -> {},
+                    failure -> LOG.debug("Could not remove the receipt button.", failure));
+        }
     }
 
     private static String receiptUrl(Interaction event, String messageId) {
@@ -134,13 +134,34 @@ final class ReceiptInteractions extends ListenerAdapter {
         return START + authorId + ":" + messageId;
     }
 
-    String sourceMessageId(String id, String userId, String channelId) {
-        String prefix = START + userId + ":";
-        return id.startsWith(prefix) && id.length() > prefix.length() && mayUse.test(userId) && receiptChannel.test(channelId)
-                ? id.substring(prefix.length()) : null;
+    static boolean isReceiptAction(String id) {
+        return id.startsWith(START);
     }
 
-    private static Label field(String id, String label, int length, boolean required, TextInputStyle style) {
-        return Label.of(label, TextInput.create(id, style).setRequired(required).setMaxLength(length).build());
+    static String modalId(String sourceAction, String book) {
+        String buttonId = buttonId(sourceAction);
+        String bookKey = TransactionForm.bookKey(book);
+        if (buttonId.equals(sourceAction)) {
+            return sourceAction + ":" + bookKey;
+        }
+        // Keep the modal ID within Discord's 100-character limit with three snowflakes and the book key.
+        return MODAL + buttonId.substring(START.length()) + ":" + bookKey + sourceAction.substring(buttonId.length());
+    }
+
+    static String withPrompt(String buttonId, long promptId) {
+        return buttonId + ":" + Long.toUnsignedString(promptId, 36);
+    }
+
+    static String buttonId(String sourceAction) {
+        int messageSeparator = sourceAction.indexOf(':', START.length());
+        int promptSeparator = messageSeparator < 0 ? -1 : sourceAction.indexOf(':', messageSeparator + 1);
+        return promptSeparator < 0 ? sourceAction : sourceAction.substring(0, promptSeparator);
+    }
+
+    String sourceMessageId(String id, String userId, String channelId) {
+        String prefix = START + userId + ":";
+        return id.startsWith(prefix) && id.substring(prefix.length()).matches("[1-9][0-9]{0,19}")
+                && mayUse.test(userId) && receiptChannel.test(channelId)
+                ? id.substring(prefix.length()) : null;
     }
 }

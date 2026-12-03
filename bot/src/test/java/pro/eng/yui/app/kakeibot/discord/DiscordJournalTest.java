@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import pro.eng.yui.app.kakeibot.data.local.ReceiptChannel;
+import pro.eng.yui.app.kakeibot.discord.KakeiInteractions.AccountPages;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
@@ -61,15 +62,56 @@ final class DiscordJournalTest {
     }
 
     @Test
-    void oversizedChoiceListUsesAccountIdInput() {
-        var master = new ArrayList<>(MasterAccount.PRESETS);
+    void oversizedExpenseListOffersAllEnabledCategoriesInPages() {
+        var master = new ArrayList<>(List.of(MasterAccount.CASH));
         for (int index = 0; index < 26; index++) {
             master.add(new MasterAccount("EXTRA" + index, "費目 " + index, Kind.EXPENSE, true));
         }
-        Modal expense = TransactionForm.create(Type.OUT, "book", "", master);
-        var category = expense.getComponents().get(1).asLabel().getChild().asTextInput();
-        assertEquals("category", category.getCustomId());
-        assertEquals(List.of("CASH"), choiceIds(expense, 2));
+        master.add(new MasterAccount("OLD", "旧費目", Kind.EXPENSE, false));
+        String action = TransactionForm.openId(Type.OUT, "");
+        String modalId = TransactionForm.modalId(Type.OUT, "book", "");
+        var firstPage = expensePrompt(action, modalId, false, master, 0, false);
+        var lastPage = expensePrompt(action, modalId, false, master, 1, false);
+        assertNull(firstPage.modal());
+        assertTrue(firstPage.text().startsWith("費目 1〜25件目（全26件）"));
+        assertEquals(List.of("この範囲のフォームを開く", "次の費目"),
+                firstPage.buttons().stream().map(button -> button.getLabel()).toList());
+        assertTrue(lastPage.text().startsWith("費目 26〜26件目（全26件）"));
+        assertEquals(List.of("前の費目", "この範囲のフォームを開く"),
+                lastPage.buttons().stream().map(button -> button.getLabel()).toList());
+        Modal first = expensePrompt(action, modalId, false, master, 0, true).modal();
+        Modal last = expensePrompt(action, modalId, false, master, 1, true).modal();
+        assertEquals(master.subList(1, 26).stream().map(MasterAccount::id).toList(), choiceIds(first, 1));
+        assertEquals(List.of("EXTRA25"), choiceIds(last, 1));
+        assertEquals(List.of("CASH"), choiceIds(last, 2));
+    }
+
+    @Test
+    void transferAndCorrectionCanUseDifferentPagesForEachAccount() {
+        var master = new ArrayList<>(List.of(MasterAccount.CASH));
+        for (int index = 1; index <= 25; index++) {
+            master.add(new MasterAccount("DEPOSIT" + index, "預金 " + index, Kind.DEPOSIT, true));
+        }
+        var pages = new AccountPages(0, 1, true);
+        var fields = TransactionForm.accountChoices(Type.MOVE, master);
+        String action = TransactionForm.openId(Type.MOVE, "");
+        String modalId = TransactionForm.modalId(Type.MOVE, "book", "");
+        Modal transfer = KakeiInteractions.accountPrompt(action, fields, pages,
+                visible -> TransactionForm.create(Type.MOVE, modalId, false, visible)).modal();
+        assertEquals("CASH", choiceIds(transfer, 1).getFirst());
+        assertEquals(List.of("DEPOSIT25"), choiceIds(transfer, 2));
+        Modal fix = KakeiInteractions.accountPrompt("fix", fields, pages,
+                visible -> JournalInteractions.correctionModal("fix", visible)).modal();
+        assertEquals(choiceIds(transfer, 1), choiceIds(fix, 1));
+        assertEquals(choiceIds(transfer, 2), choiceIds(fix, 2));
+        assertFalse(fix.getComponents().get(1).asLabel().getChild().asStringSelectMenu().isRequired());
+        assertFalse(fix.getComponents().get(2).asLabel().getChild().asStringSelectMenu().isRequired());
+    }
+
+    private static KakeiInteractions.RegistrationPrompt expensePrompt(
+            String action, String modalId, boolean receipt, List<MasterAccount> master, int page, boolean open) {
+        return KakeiInteractions.accountPrompt(action, TransactionForm.accountChoices(Type.OUT, master),
+                new AccountPages(page, 0, open), fields -> TransactionForm.create(Type.OUT, modalId, receipt, fields));
     }
 
     @Test
@@ -104,12 +146,37 @@ final class DiscordJournalTest {
     @Test
     void usesTheSameSourcePostForTheButtonAndModalAndChecksThePoster() {
         var receipts = new ReceiptInteractions(user -> !user.equals("456"), "789"::equals,
-                (user, request) -> new ReceiptInteractions.RegistrationResult(true, ""));
+                (user, request, bookKey) -> new ReceiptInteractions.RegistrationResult(true, ""));
         String button = ReceiptInteractions.componentId("123", "321");
+        String id = ReceiptInteractions.modalId(button, "book");
+        Modal form = expensePrompt(button, id, true, MasterAccount.PRESETS, 0, false).modal();
+        assertEquals(id, form.getId());
+        assertNotEquals(id, ReceiptInteractions.modalId(button, "other-book"));
+        assertTrue(choiceIds(form, 1).contains("FOOD"));
+        assertEquals(List.of("CASH"), choiceIds(form, 2));
         assertEquals("321", receipts.sourceMessageId(button, "123", "789"));
         assertNull(receipts.sourceMessageId(button, "123", "780"));
         assertNull(receipts.sourceMessageId(button, "124", "789"));
         assertNull(receipts.sourceMessageId(ReceiptInteractions.componentId("456", "321"), "456", "789"));
+    }
+
+    @Test
+    void carriesTheOriginalReceiptPromptThroughTheExpensePagesAndModal() {
+        String snowflake = "18446744073709551615";
+        String button = ReceiptInteractions.componentId(snowflake, snowflake);
+        String action = ReceiptInteractions.withPrompt(button, Long.parseUnsignedLong(snowflake));
+        String modalId = ReceiptInteractions.modalId(action, "book");
+        var master = new ArrayList<>(MasterAccount.PRESETS);
+        for (int index = 0; index < 26; index++) {
+            master.add(new MasterAccount("EXTRA" + index, "費目 " + index, Kind.EXPENSE, true));
+        }
+        var page = expensePrompt(action, modalId, true, master, 0, false);
+        assertFalse(page.buttons().isEmpty());
+        assertTrue(page.buttons().stream().allMatch(choice -> choice.getCustomId().endsWith(action)));
+        Modal modal = expensePrompt(action, modalId, true, master, 0, true).modal();
+        assertEquals(button, ReceiptInteractions.buttonId(action));
+        assertEquals(100, modal.getId().length());
+        assertTrue(modal.getId().endsWith(":" + TransactionForm.bookKey("book") + ":3w5e11264sgsf"));
     }
 
     @Test

@@ -34,11 +34,14 @@ import pro.eng.yui.app.kakeibot.domain.model.JournalEntry;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission;
 import pro.eng.yui.app.kakeibot.domain.model.JournalSubmission.Type;
 import pro.eng.yui.app.kakeibot.domain.model.MasterAccount;
+import pro.eng.yui.app.kakeibot.discord.KakeiInteractions.AccountPages;
+import pro.eng.yui.app.kakeibot.discord.TransactionForm.AccountChoice;
 
 final class JournalInteractions {
     private static final String PREFIX = "kakei:journal:";
     private static final String PERIOD = PREFIX + "period:";
     private static final String FIX = PREFIX + "fix:";
+    private static final String CORRECTION_EDIT = FIX + "edit:";
     static final String OPENING = PREFIX + "opening";
     private static final String CLEAR_MEMO = "（削除）";
     private static final String EXPIRED = "この確認画面は期限切れです。コマンドから開き直してください。";
@@ -61,6 +64,10 @@ final class JournalInteractions {
 
     static boolean handles(String id) {
         return id.startsWith(PREFIX);
+    }
+
+    static boolean isCorrectionEdit(String id) {
+        return id.startsWith(CORRECTION_EDIT);
     }
 
     void view(SlashCommandInteractionEvent event) {
@@ -99,10 +106,11 @@ final class JournalInteractions {
             try {
                 String book = linked();
                 CorrectionTarget target = journal.inspect(book, id);
-                String token = store(user, book, target, null, null, null);
-                hook.editOriginal("取引 " + id + "\n" + details(target.entry(), sheets.readMaster(book)))
+                var accounts = sheets.readMaster(book);
+                String token = store(user, book, target, null, null, null, accounts);
+                hook.editOriginal("取引 " + id + "\n" + details(target.entry(), accounts))
                         .setAllowedMentions(List.of())
-                        .setComponents(ActionRow.of(Button.primary(FIX + "edit:" + token, "訂正する"),
+                        .setComponents(ActionRow.of(Button.primary(CORRECTION_EDIT + token, "訂正する"),
                                 Button.danger(FIX + "cancel:" + token, "取消を確定"),
                                 Button.secondary(FIX + "close:" + token, "閉じる"))).queue();
             } catch (IOException | RuntimeException failure) {
@@ -159,6 +167,10 @@ final class JournalInteractions {
             }
             return;
         }
+        if (isCorrectionEdit(id)) {
+            correctionButton(event, id, AccountPages.FIRST, permitted);
+            return;
+        }
         String[] parts = id.split(":", 5);
         Pending action = parts.length == 5 ? lookup(parts[4], event.getUser().getId()) : null;
         if (action == null || action.opening() != null && !admin) {
@@ -167,13 +179,6 @@ final class JournalInteractions {
         }
         String token = parts[4];
         switch (parts[3]) {
-            case "edit" -> {
-                if (action.target() != null && action.correction() == null) {
-                    correctionModal(event, token, action.target());
-                } else {
-                    event.reply(EXPIRED).setEphemeral(true).queue();
-                }
-            }
             case "cancel", "save" -> {
                 boolean cancel = "cancel".equals(parts[3]);
                 boolean canSubmit = cancel ? action.target() != null && action.correction() == null
@@ -219,8 +224,8 @@ final class JournalInteractions {
                 String user = event.getUser().getId();
                 event.deferReply(true).queue(hook -> Thread.startVirtualThread(
                         () -> prepareOpening(hook, user, account, date, amount)));
-            } else if (id.startsWith(FIX + "edit:")) {
-                Pending action = lookup(id.substring((FIX + "edit:").length()), event.getUser().getId());
+            } else if (isCorrectionEdit(id)) {
+                Pending action = lookup(id.substring(CORRECTION_EDIT.length()), event.getUser().getId());
                 if (action == null || action.target() == null || action.correction() != null) {
                     event.reply(EXPIRED).setEphemeral(true).queue();
                     return;
@@ -239,21 +244,34 @@ final class JournalInteractions {
         }
     }
 
-    private void correctionModal(IModalCallback event, String token, CorrectionTarget target) {
-        var modal = Modal.create(FIX + "edit:" + token, "取引の訂正");
+    void correctionButton(ButtonInteractionEvent event, String id, AccountPages pages, boolean permitted) {
+        if (!permitted) {
+            event.reply("家計ぼっとの利用が許可されていません。").setEphemeral(true).queue();
+            return;
+        }
+        Pending action = lookup(id.substring(CORRECTION_EDIT.length()), event.getUser().getId());
+        if (action == null || action.target() == null || action.correction() != null) {
+            event.reply(EXPIRED).setEphemeral(true).queue();
+            return;
+        }
+        var fields = TransactionForm.accountChoices(action.target().type(), action.accounts());
+        var prompt = KakeiInteractions.accountPrompt(id, fields, pages, visible -> correctionModal(id, visible));
+        if (prompt.modal() != null) {
+            event.replyModal(prompt.modal()).queue();
+        } else {
+            event.reply(prompt.text()).addComponents(ActionRow.of(prompt.buttons()))
+                    .setAllowedMentions(List.of()).setEphemeral(true).queue();
+        }
+    }
+
+    static Modal correctionModal(String id, List<AccountChoice> fields) {
+        var modal = Modal.create(id, "取引の訂正");
         modal.addComponents(text("amount", "訂正後金額（変更する場合）", false, 15));
-        if (target.type() == Type.OUT || target.type() == Type.IN) {
-            modal.addComponents(text("category", "訂正後の科目ID", false, 80));
-        }
-        if (target.type() != Type.IN) {
-            modal.addComponents(text("from", "訂正後の支払元・引出し元ID", false, 80));
-        }
-        if (target.type() != Type.OUT) {
-            modal.addComponents(text("to", "訂正後の入金先・払込み先ID", false, 80));
-        }
+        fields.stream().filter(field -> !field.choices().isEmpty())
+                .forEach(field -> modal.addComponents(field.label(false)));
         modal.addComponents(Label.of("訂正後メモ（消去する場合は「（削除）」）",
                 TextInput.create("memo", TextInputStyle.PARAGRAPH).setRequired(false).setMaxLength(1000).build()));
-        event.replyModal(modal.build()).queue();
+        return modal.build();
     }
 
     private void prepareCorrection(InteractionHook hook, Pending pendingAction, Correction correction) {
@@ -261,7 +279,7 @@ final class JournalInteractions {
             var accounts = sheets.readMaster(pendingAction.book());
             var target = pendingAction.target();
             JournalEntry after = correction.preview(target, accounts);
-            String token = store(pendingAction.user(), pendingAction.book(), target, correction, null, null);
+            String token = store(pendingAction.user(), pendingAction.book(), target, correction, null, null, List.of());
             confirm(hook, "訂正後 " + after.id() + "\n" + details(after, accounts), token);
         } catch (IOException | RuntimeException failure) {
             respond(hook, message(failure));
@@ -284,7 +302,7 @@ final class JournalInteractions {
             JournalEntry before = journal.findOpening(book, account.id()).orElse(null);
             var submission = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date, amount,
                     "", "", account.id(), "", "");
-            String token = store(user, book, null, null, submission, before);
+            String token = store(user, book, null, null, submission, before, List.of());
             String existing = before == null ? "未設定" : before.date() + " / " + yen(before.amount());
             confirm(hook, "開始残高 " + account.name() + "\n現在 " + existing
                     + "\n設定後 " + date + " / " + yen(amount), token);
@@ -413,8 +431,7 @@ final class JournalInteractions {
     }
 
     static String value(ModalInteractionEvent event, String field) {
-        var item = event.getValue(field);
-        return item == null ? "" : item.getAsString().strip();
+        return TransactionForm.value(event, field);
     }
 
     static long amount(String value, boolean zeroOk) {
@@ -435,11 +452,11 @@ final class JournalInteractions {
     }
 
     private String store(String user, String book, CorrectionTarget target, Correction correction,
-                         JournalSubmission opening, JournalEntry before) {
+                         JournalSubmission opening, JournalEntry before, List<MasterAccount> accounts) {
         Instant now = Instant.now();
         pending.entrySet().removeIf(entry -> !entry.getValue().expires().isAfter(now));
         String token = UUID.randomUUID().toString();
-        pending.put(token, new Pending(user, book, target, correction, opening, before, now.plusSeconds(900)));
+        pending.put(token, new Pending(user, book, target, correction, opening, before, accounts, now.plusSeconds(900)));
         return token;
     }
 
@@ -459,7 +476,7 @@ final class JournalInteractions {
     }
 
     private record Pending(String user, String book, CorrectionTarget target, Correction correction,
-                           JournalSubmission opening, JournalEntry before, Instant expires) {}
+                           JournalSubmission opening, JournalEntry before, List<MasterAccount> accounts, Instant expires) {}
 
     private record ViewOptions(boolean listing, String category) {}
 
