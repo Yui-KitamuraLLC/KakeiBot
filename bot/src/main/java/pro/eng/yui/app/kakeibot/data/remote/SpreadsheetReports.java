@@ -25,9 +25,9 @@ final class SpreadsheetReports {
                 IF(LEFT(link,29)="https://discord.com/channels/",HYPERLINK(link,"画像投稿を開く"),""))))))
             """.strip();
     private static final String LEGACY_MARKER = "kakeibot-report-v1";
-    private static final String PREVIOUS_MARKER = "kakeibot-report-v2";
-    private static final String CURRENT_LEGACY_MARKER = "kakeibot-report-v3";
-    private static final String MARKER = "kakeibot-report-v4";
+    private static final List<String> OLD_MARKERS = List.of(LEGACY_MARKER, "kakeibot-report-v2",
+            "kakeibot-report-v3", "kakeibot-report-v4");
+    private static final String MARKER = "kakeibot-report-v5";
     private static final String LEDGER = """
             txids,'仕訳原本'!A4:A,
             rawdates,'仕訳原本'!B4:B,
@@ -111,23 +111,26 @@ final class SpreadsheetReports {
                 IF(%s,"期間を確認",IF(SUM(expenseok)+SUM(incomeok)=0,"該当なし",LET(
                   months,UNIQUE(FILTER(monthlabels,ARRAYFORMULA(expenseok+incomeok>0))),
                   keys,VSTACK(ARRAYFORMULA(months&"|0|"),
-                    ARRAYFORMULA(IF(expenseok,monthlabels&"|1|"&debitids,"")),
                     ARRAYFORMULA(IF(incomeok,monthlabels&"|1|"&creditids,"")),
-                    ARRAYFORMULA(months&"|2|")),
-                  ordered,SORT(UNIQUE(FILTER(keys,keys<>"")),1,TRUE),
+                    ARRAYFORMULA(IF(expenseok,monthlabels&"|2|"&debitids,"")),
+                    ARRAYFORMULA(months&"|3|")),
+                  linekeys,UNIQUE(FILTER(keys,keys<>"")),
+                  masterorder,MAP(linekeys,LAMBDA(linekey,
+                    IF(LEN(linekey)=10,0,MATCH(MID(linekey,11,80),'科目マスタ'!A2:A,0)))),
+                  ordered,SORT(linekeys,ARRAYFORMULA(LEFT(linekeys,9)),TRUE,masterorder,TRUE),
                   incomevalues,MAP(ordered,LAMBDA(linekey,LET(
                     monthkey,LEFT(linekey,7),kind,MID(linekey,9,1),accountid,MID(linekey,11,80),
                     IF(kind="0",0,SUMPRODUCT((monthlabels=monthkey)*incomeok*amounts*
-                      IF(kind="2",1,creditids=accountid)))))),
+                      IF(kind="3",1,creditids=accountid)))))),
                   expensevalues,MAP(ordered,LAMBDA(linekey,LET(
                     monthkey,LEFT(linekey,7),kind,MID(linekey,9,1),accountid,MID(linekey,11,80),
                     IF(kind="0",0,SUMPRODUCT((monthlabels=monthkey)*expenseok*amounts*
-                      IF(kind="2",1,debitids=accountid)))))),
+                      IF(kind="3",1,debitids=accountid)))))),
                   MAKEARRAY(ROWS(ordered),6,LAMBDA(rowindex,colindex,LET(
                     linekey,INDEX(ordered,rowindex,1),kind,MID(linekey,9,1),accountid,MID(linekey,11,80),
                     incomevalue,INDEX(incomevalues,rowindex,1),expensevalue,INDEX(expensevalues,rowindex,1),
-                    SWITCH(colindex,1,LEFT(linekey,7),2,SWITCH(kind,"0","月","1","明細","合計"),
-                      3,IF(kind="1",IFNA(VLOOKUP(accountid,master,2,FALSE),accountid),""),
+                    SWITCH(colindex,1,LEFT(linekey,7),2,SWITCH(kind,"0","月","3","合計","明細"),
+                      3,IF(OR(kind="1",kind="2"),IFNA(VLOOKUP(accountid,master,2,FALSE),accountid),""),
                       4,IF(kind="0","",incomevalue),5,IF(kind="0","",expensevalue),
                       6,IF(kind="0","",incomevalue-expensevalue)))))))))
                 """.formatted(PERIOD, Classification.EXPENSE.label(), Classification.REVENUE.label(), BAD_PERIOD));
@@ -192,8 +195,7 @@ final class SpreadsheetReports {
             if (managed(first, MARKER)) {
                 continue;
             }
-            if (!(index == 0 && migration) && !managed(first, LEGACY_MARKER) && !managed(first, PREVIOUS_MARKER)
-                    && !managed(first, CURRENT_LEGACY_MARKER)
+            if (!(index == 0 && migration) && OLD_MARKERS.stream().noneMatch(marker -> managed(first, marker))
                     && !values.stream(DataArray::getArray).allMatch(row -> row.toList().stream().allMatch(""::equals))) {
                 throw new Conflict(report.title(), report.range());
             }

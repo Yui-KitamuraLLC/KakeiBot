@@ -42,7 +42,14 @@ final class SpreadsheetReportsTest {
         assertTrue(receipt.contains("HYPERLINK(link,"));
         assertBalancedDelimiters(receipt);
         String trend = formula(formulas.get(3));
-        assertTrue(trend.contains("SORT(UNIQUE(FILTER(keys,keys<>\"\")),1,TRUE)"));
+        assertTrue(trend.contains("IF(incomeok,monthlabels&\"|1|\"&creditids"));
+        assertTrue(trend.contains("IF(expenseok,monthlabels&\"|2|\"&debitids"));
+        assertTrue(trend.contains("months&\"|3|\""));
+        assertTrue(trend.contains("IF(kind=\"3\",1,creditids=accountid)"));
+        assertTrue(trend.contains("IF(kind=\"3\",1,debitids=accountid)"));
+        assertTrue(trend.contains("linekeys,UNIQUE(FILTER(keys,keys<>\"\"))"));
+        assertTrue(trend.contains("MATCH(MID(linekey,11,80),'科目マスタ'!A2:A,0)"));
+        assertTrue(trend.contains("SORT(linekeys,ARRAYFORMULA(LEFT(linekeys,9)),TRUE,masterorder,TRUE)"));
         assertTrue(trend.contains("MAKEARRAY(ROWS(ordered),6"));
         assertTrue(trend.contains("XLOOKUP(") && trend.contains("parsedates,dayvalue"));
         assertTrue(trend.contains("(dates>=periodstart)*(dates<=periodend)*effective"));
@@ -60,6 +67,7 @@ final class SpreadsheetReportsTest {
     void replacesExistingFormulasWithoutMovingTheLedgerAgain() throws Exception {
         assertReportUpgrade("kakeibot-report-v2");
         assertReportUpgrade("kakeibot-report-v3");
+        assertReportUpgrade("kakeibot-report-v4");
     }
 
     private static void assertReportUpgrade(String version) throws Exception {
@@ -77,7 +85,7 @@ final class SpreadsheetReportsTest {
         DataArray requests = SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid");
         assertEquals(5, formulas(requests).size());
         assertTrue(formulas(requests).stream().limit(4).map(SpreadsheetReportsTest::formula)
-                .allMatch(value -> value.contains("kakeibot-report-v4") && !value.contains("CHOOSECOLS(")));
+                .allMatch(value -> value.contains("kakeibot-report-v5") && !value.contains("CHOOSECOLS(")));
         var expansion = requests.stream(DataArray::getObject)
                 .flatMap(request -> request.optObject("appendDimension").stream()).findFirst().orElseThrow();
         assertEquals(4, expansion.getInt("sheetId"));

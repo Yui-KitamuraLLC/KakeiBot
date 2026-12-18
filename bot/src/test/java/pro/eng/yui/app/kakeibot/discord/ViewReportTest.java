@@ -62,6 +62,25 @@ final class ViewReportTest {
     }
 
     @Test
+    void trendShowsIncomeBeforeExpensesInMasterSheetOrder() {
+        var accounts = List.of(MasterAccount.CASH,
+                new MasterAccount("RENT", "家賃", MasterAccount.Kind.EXPENSE, true),
+                new MasterAccount("SALARY", "給料", MasterAccount.Kind.INCOME, true),
+                new MasterAccount("FOOD", "食費", MasterAccount.Kind.EXPENSE, true),
+                new MasterAccount("OTHER", "雑収入", MasterAccount.Kind.INCOME, true));
+        var entries = List.of(
+                entry("TRN-26110001", "2026-11-01", "FOOD", "CASH", 30),
+                entry("TRN-26110002", "2026-11-02", "CASH", "OTHER", 40),
+                entry("TRN-26110003", "2026-11-03", "RENT", "CASH", 100),
+                entry("TRN-26110004", "2026-11-04", "CASH", "SALARY", 200))
+                .stream().collect(Collectors.toMap(JournalEntry::id, Function.identity()));
+
+        var report = JournalReport.summarize(entries, accounts, PERIOD.start(), PERIOD.end(), TODAY);
+        assertEquals(List.of("SALARY", "OTHER", "RENT", "FOOD"), report.months().getFirst().movements()
+                .stream().map(line -> line.account().id()).toList());
+    }
+
+    @Test
     void scheduleShowsAdjustedDatesAndMarksUnknownPayments() {
         var plans = List.of(
                 plan("past", Plan.Type.IN, "2026-12-01", 900),

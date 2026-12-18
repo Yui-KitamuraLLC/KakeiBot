@@ -3,13 +3,13 @@ package pro.eng.yui.app.kakeibot.domain.model;
 import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.YearMonth;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static java.math.BigInteger.ZERO;
 import static pro.eng.yui.app.kakeibot.domain.model.MasterAccount.Classification.ASSET;
@@ -43,10 +43,13 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
             addMovement(months, entry.date(), master.get(entry.debit()), EXPENSE, amount);
             addMovement(months, entry.date(), master.get(entry.credit()), REVENUE, amount);
         });
+        List<MasterAccount> trendOrder = Stream.concat(
+                accounts.stream().filter(account -> account.kind().classification() == REVENUE),
+                accounts.stream().filter(account -> account.kind().classification() == EXPENSE)).toList();
         List<Month> trend = months.entrySet().stream()
-                .map(month -> new Month(month.getKey(), month.getValue().entrySet().stream()
-                        .map(line -> new Movement(line.getKey(), line.getValue()))
-                        .sorted(Comparator.comparing(line -> line.account().id())).toList()))
+                .map(month -> new Month(month.getKey(), trendOrder.stream()
+                        .filter(month.getValue()::containsKey)
+                        .map(account -> new Movement(account, month.getValue().get(account))).toList()))
                 .toList();
         List<Balance> position = accounts.stream().filter(account -> account.kind().isAccount())
                 .map(account -> {
