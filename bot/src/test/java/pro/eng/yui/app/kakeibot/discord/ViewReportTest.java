@@ -62,6 +62,34 @@ final class ViewReportTest {
     }
 
     @Test
+    void resetsEachAccountBeforeSameDayTransactionsAndKeepsSpending() {
+        var accounts = List.of(MasterAccount.CASH,
+                new MasterAccount("CARD", "カード", MasterAccount.Kind.CARD, true),
+                new MasterAccount("FOOD", "食費", MasterAccount.Kind.EXPENSE, true));
+        var entries = List.of(
+                entry("INI-26110001", "2026-11-15", "CASH", "OPENING", 700),
+                entry("INI-26110002", "2026-11-01", "CASH", "OPENING", 1000),
+                entry("INI-26110003", "2026-11-01", "OPENING", "CARD", 500),
+                entry("INI-26110004", "2026-11-15", "OPENING", "CARD", 0),
+                entry("TRN-26110001", "2026-11-05", "FOOD", "CASH", 100),
+                entry("TRN-26110002", "2026-11-15", "FOOD", "CARD", 20),
+                entry("TRN-26110003", "2026-11-21", "FOOD", "CASH", 50))
+                .stream().collect(Collectors.toMap(JournalEntry::id, Function.identity()));
+        var start = PERIOD.start();
+        var end = start.plusDays(19);
+        var report = JournalReport.summarize(entries, accounts, start, end, TODAY);
+        assertEquals(BigInteger.valueOf(700), report.balances().getFirst().amount());
+        assertEquals(BigInteger.valueOf(-300), report.balances().getFirst().change());
+        assertEquals(BigInteger.valueOf(-480), report.balances().getLast().change());
+        assertEquals(BigInteger.valueOf(120), report.months().getFirst().total(EXPENSE));
+        assertEquals(BigInteger.valueOf(650), report.cashToday());
+        var later = JournalReport.summarize(entries, accounts, start.plusDays(14), end, start);
+        assertEquals(BigInteger.ZERO, later.balances().getFirst().change());
+        assertEquals(BigInteger.valueOf(20), later.balances().getLast().change());
+        assertEquals(BigInteger.valueOf(1000), later.cashToday());
+    }
+
+    @Test
     void trendShowsIncomeBeforeExpensesInMasterSheetOrder() {
         var accounts = List.of(MasterAccount.CASH,
                 new MasterAccount("RENT", "家賃", MasterAccount.Kind.EXPENSE, true),

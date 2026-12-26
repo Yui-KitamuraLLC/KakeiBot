@@ -3,6 +3,8 @@ package pro.eng.yui.app.kakeibot.domain.model;
 import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,10 +27,28 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
                 .collect(Collectors.toMap(MasterAccount::id, Function.identity()));
         Map<YearMonth, Map<MasterAccount, BigInteger>> months = new TreeMap<>();
         Map<String, BigInteger> balances = new LinkedHashMap<>();
-        Map<String, BigInteger> changes = new LinkedHashMap<>();
+        Map<String, BigInteger> baseline = new LinkedHashMap<>();
         Map<String, BigInteger> current = new LinkedHashMap<>();
-        JournalEntry.effective(entries).forEach(entry -> {
+        var opened = new HashSet<String>();
+        // A dated balance is the opening amount before that day's transactions.
+        JournalEntry.effective(entries).sorted(Comparator.comparing(JournalEntry::date)
+                .thenComparing(entry -> !entry.id().startsWith("INI-"))).forEach(entry -> {
             BigInteger amount = BigInteger.valueOf(entry.amount());
+            if (entry.id().startsWith("INI-")) {
+                boolean debit = master.containsKey(entry.debit());
+                String account = debit ? entry.debit() : entry.credit();
+                BigInteger value = debit ? amount : amount.negate();
+                if (!entry.date().isAfter(today)) {
+                    current.put(account, value);
+                }
+                if (!entry.date().isAfter(end)) {
+                    balances.put(account, value);
+                    if (opened.add(account) || !entry.date().isAfter(start)) {
+                        baseline.put(account, value);
+                    }
+                }
+                return;
+            }
             if (!entry.date().isAfter(today)) {
                 post(current, entry, amount);
             }
@@ -36,10 +56,10 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
                 return;
             }
             post(balances, entry, amount);
-            if (entry.date().isBefore(start) || entry.id().startsWith("INI-")) {
+            if (entry.date().isBefore(start)) {
+                post(baseline, entry, amount);
                 return;
             }
-            post(changes, entry, amount);
             addMovement(months, entry.date(), master.get(entry.debit()), EXPENSE, amount);
             addMovement(months, entry.date(), master.get(entry.credit()), REVENUE, amount);
         });
@@ -54,7 +74,7 @@ public record JournalReport(List<Month> months, List<Balance> balances, BigInteg
         List<Balance> position = accounts.stream().filter(account -> account.kind().isAccount())
                 .map(account -> {
                     BigInteger balance = balances.getOrDefault(account.id(), ZERO);
-                    BigInteger change = changes.getOrDefault(account.id(), ZERO);
+                    BigInteger change = balance.subtract(baseline.getOrDefault(account.id(), ZERO));
                     return account.kind().classification() == ASSET
                             ? new Balance(account, balance, change)
                             : new Balance(account, balance.negate(), change.negate());

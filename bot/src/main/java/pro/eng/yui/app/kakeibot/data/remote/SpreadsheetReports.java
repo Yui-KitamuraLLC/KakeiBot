@@ -26,8 +26,8 @@ final class SpreadsheetReports {
             """.strip();
     private static final String LEGACY_MARKER = "kakeibot-report-v1";
     private static final List<String> OLD_MARKERS = List.of(LEGACY_MARKER, "kakeibot-report-v2",
-            "kakeibot-report-v3", "kakeibot-report-v4");
-    private static final String MARKER = "kakeibot-report-v5";
+            "kakeibot-report-v3", "kakeibot-report-v4", "kakeibot-report-v5");
+    private static final String MARKER = "kakeibot-report-v6";
     private static final String LEDGER = """
             txids,'仕訳原本'!A4:A,
             rawdates,'仕訳原本'!B4:B,
@@ -70,26 +70,37 @@ final class SpreadsheetReports {
                 """.formatted(PERIOD, BAD_PERIOD));
     }
 
+    // At period start, include the opening but exclude transactions on that day.
+    private static final String POSITION = """
+            openings,ARRAYFORMULA(LEFT(txids,4)="INI-"),
+            positionat,LAMBDA(acct,atstart,LET(
+              signedamounts,ARRAYFORMULA(amounts*((debitids=acct)-(creditids=acct))),
+              checkpoints,ARRAYFORMULA(openings*(dates>0)*(dates<=periodend)*((debitids=acct)+(creditids=acct))),
+              firstday,IFNA(MIN(FILTER(dates,checkpoints)),0),
+              cutoff,IF(atstart,periodstart,periodend),
+              anchor,IFNA(MAX(FILTER(dates,checkpoints,dates<=cutoff)),firstday),
+              initial,SUMPRODUCT(checkpoints*(dates=anchor)*signedamounts),
+              initial+SUMPRODUCT(effective*(1-openings)*(dates>0)*(dates>=anchor)*
+                (dates<IF(atstart,periodstart,periodend+1))*signedamounts))),
+            """;
+
     private static String assets() {
-        return formula("TODAY()", """
+        return formula("TODAY()", POSITION + """
                 keys,IFNA(FILTER('科目マスタ'!A2:A,'科目マスタ'!C2:C="資産"),""),
                 names,IFNA(FILTER('科目マスタ'!B2:B,'科目マスタ'!C2:C="資産"),""),
-                balances,MAP(keys,LAMBDA(acct,IF(acct="",0,
-                  SUMPRODUCT((dates>0)*(dates<=periodend)*effective*amounts*((debitids=acct)-(creditids=acct)))))),
-                changes,MAP(keys,LAMBDA(acct,IF(acct="",0,
-                  SUMPRODUCT(%s*amounts*((debitids=acct)-(creditids=acct)))))),
+                balances,MAP(keys,LAMBDA(acct,IF(acct="",0,positionat(acct,FALSE)))),
+                changes,MAP(keys,balances,LAMBDA(acct,closing,IF(acct="",0,closing-positionat(acct,TRUE)))),
                 IF(%s,"期間を確認",
                   VSTACK(HSTACK(ARRAYFORMULA(IF(keys<>"","資産","")),names,balances,changes),
                     {"資産合計","",SUM(balances),SUM(changes)})))
-                """.formatted(PERIOD, BAD_PERIOD));
+                """.formatted(BAD_PERIOD));
     }
 
     private static String liabilities() {
-        return formula("TODAY()", """
+        return formula("TODAY()", POSITION + """
                 keys,IFNA(FILTER('科目マスタ'!A2:A,'科目マスタ'!C2:C="負債"),""),
                 names,IFNA(FILTER('科目マスタ'!B2:B,'科目マスタ'!C2:C="負債"),""),
-                balances,MAP(keys,LAMBDA(acct,IF(acct="",0,
-                  SUMPRODUCT((dates>0)*(dates<=periodend)*effective*amounts*((creditids=acct)-(debitids=acct)))))),
+                balances,MAP(keys,LAMBDA(acct,IF(acct="",0,-positionat(acct,FALSE)))),
                 assettotal,SUMIF(A4:A,"資産合計",C4:C),
                 totals,{"負債合計","",SUM(balances);"純資産","",assettotal-SUM(balances);"負債・純資産合計","",assettotal},
                 IF(%s,"期間を確認",

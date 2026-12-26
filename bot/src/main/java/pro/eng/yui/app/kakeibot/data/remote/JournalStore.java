@@ -147,9 +147,9 @@ public final class JournalStore {
         }
     }
 
-    public Optional<JournalEntry> findOpening(String spreadsheetId, String accountId)
+    public Optional<JournalEntry> findOpening(String spreadsheetId, String accountId, LocalDate date)
             throws IOException, InterruptedException {
-        return opening(readJournal.open(spreadsheetId).indexedRows(), accountId).map(Row::entry);
+        return opening(readJournal.open(spreadsheetId).indexedRows(), accountId, date).map(Row::entry);
     }
 
     public String setOpening(String spreadsheetId, String principal, JournalSubmission submission,
@@ -170,24 +170,19 @@ public final class JournalStore {
             Posting posting = submission.resolve(journal.accounts());
             journal.prepareReports(0);
             var rows = journal.indexedRows();
-            Row current = opening(rows, submission.to()).orElse(null);
+            Row current = opening(rows, submission.to(), submission.date()).orElse(null);
             verifySnapshot(snapshot(expected), snapshot(current == null ? null : current.entry()));
             LocalDate date = submission.date();
-            String id = current != null && MONTH.format(date).equals(MONTH.format(current.entry().date()))
+            String id = current != null
                     ? current.entry().id() : reserveNextId(journal, JournalRows.entries(rows), date, Type.OPENING);
             JournalEntry entry = posting.entry(id, date, "Discord");
             int sheetId = journal.sheetId();
             DataArray requests = changeRequests(sheetId, slot, key, digest, id);
-            if (current == null || !current.entry().id().equals(id)) {
-                requests.add(sequenceMarker(sheetId, id));
-            }
             if (current == null) {
+                requests.add(sequenceMarker(sheetId, id));
                 journal.prepareReports(rows.size() + 1);
                 requests.add(JournalRows.append(sheetId, entry));
             } else {
-                if (!current.entry().id().equals(id) && journal.metadata(sequenceMetadataId(current.entry().id())) == null) {
-                    requests.add(sequenceMarker(sheetId, current.entry().id()));
-                }
                 requests.add(JournalRows.replace(sheetId, current.index(), entry));
             }
             return commitChange(journal, slot, key, digest, id, requests);
@@ -196,14 +191,14 @@ public final class JournalStore {
         }
     }
 
-    private static Optional<Row> opening(Map<String, Row> rows, String accountId) throws IOException {
+    private static Optional<Row> opening(Map<String, Row> rows, String accountId, LocalDate date) throws IOException {
         var matches = rows.values().stream().filter(row -> {
             JournalEntry entry = row.entry();
-            return entry.id().startsWith("INI-")
+            return entry.date().equals(date) && entry.id().startsWith("INI-")
                     && (entry.debit().equals(accountId) || entry.credit().equals(accountId));
         }).toList();
         if (matches.size() > 1) {
-            throw new IOException("この口座には複数の開始残高があります。仕訳原本を確認してください。");
+            throw new IOException("この口座の同じ基準日に複数の開始残高があります。仕訳原本を確認してください。");
         }
         return matches.stream().findFirst();
     }

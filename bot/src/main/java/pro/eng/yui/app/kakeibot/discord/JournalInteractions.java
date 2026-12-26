@@ -299,12 +299,12 @@ final class JournalInteractions {
                 throw new IllegalArgumentException("有効な口座名または科目IDを指定してください。同名の場合は科目IDを使ってください。");
             }
             MasterAccount account = matches.getFirst();
-            JournalEntry before = journal.findOpening(book, account.id()).orElse(null);
+            JournalEntry before = journal.findOpening(book, account.id(), date).orElse(null);
             var submission = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date, amount,
                     "", "", account.id(), "", "");
             String token = store(user, book, null, null, submission, before, List.of());
             String existing = before == null ? "未設定" : before.date() + " / " + yen(before.amount());
-            confirm(hook, "開始残高 " + account.name() + "\n現在 " + existing
+            confirm(hook, "開始残高 " + account.name() + "\n指定日の登録内容 " + existing
                     + "\n設定後 " + date + " / " + yen(amount), token);
         } catch (IOException | RuntimeException failure) {
             respond(hook, message(failure));

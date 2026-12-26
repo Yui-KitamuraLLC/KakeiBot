@@ -37,6 +37,11 @@ final class SpreadsheetReportsTest {
             assertBalancedDelimiters(formula);
             ranges.getObject(index).put("values", DataArray.empty().add(DataArray.empty().add(formula)));
         }
+        String assets = formula(formulas.get(1));
+        assertTrue(assets.contains("closing-positionat(acct,TRUE)"));
+        assertTrue(assets.contains("MAX(FILTER(dates,checkpoints,dates<=cutoff))"));
+        assertTrue(assets.contains("(dates>=anchor)"));
+        assertTrue(formula(formulas.get(2)).contains("-positionat(acct,FALSE)"));
         String receipt = formula(formulas.get(4));
         assertTrue(receipt.contains("XLOOKUP(tx,'仕訳原本'!A4:A,'仕訳原本'!H4:H"));
         assertTrue(receipt.contains("HYPERLINK(link,"));
@@ -68,6 +73,7 @@ final class SpreadsheetReportsTest {
         assertReportUpgrade("kakeibot-report-v2");
         assertReportUpgrade("kakeibot-report-v3");
         assertReportUpgrade("kakeibot-report-v4");
+        assertReportUpgrade("kakeibot-report-v5");
     }
 
     private static void assertReportUpgrade(String version) throws Exception {
@@ -85,7 +91,7 @@ final class SpreadsheetReportsTest {
         DataArray requests = SpreadsheetReports.requests(installed, snapshot, 1000, "bot@example.invalid");
         assertEquals(5, formulas(requests).size());
         assertTrue(formulas(requests).stream().limit(4).map(SpreadsheetReportsTest::formula)
-                .allMatch(value -> value.contains("kakeibot-report-v5") && !value.contains("CHOOSECOLS(")));
+                .allMatch(value -> value.contains("kakeibot-report-v6") && !value.contains("CHOOSECOLS(")));
         var expansion = requests.stream(DataArray::getObject)
                 .flatMap(request -> request.optObject("appendDimension").stream()).findFirst().orElseThrow();
         assertEquals(4, expansion.getInt("sheetId"));

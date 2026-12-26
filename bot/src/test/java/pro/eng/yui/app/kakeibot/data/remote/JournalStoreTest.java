@@ -274,25 +274,33 @@ final class JournalStoreTest {
     }
 
     @Test
-    void updatesTheOpeningBalanceForAnAccountAndKeepsTheNewMonthId() throws Exception {
+    void keepsDatedBalancesAndUpdatesOnlyTheSameDay() throws Exception {
         var book = new Book();
         var store = new JournalStore(id -> book);
-        var date = LocalDate.of(2026, 12, 2);
-        var before = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date, 500,
+        var first = LocalDate.of(2026, 12, 1);
+        var middle = first.plusDays(14);
+        var end = first.plusDays(19);
+        var before = new JournalSubmission(UUID.randomUUID(), Type.OPENING, first, 500,
+                "", "", "CASH", "", "");
+        var after = new JournalSubmission(UUID.randomUUID(), Type.OPENING, middle, 300,
                 "", "", "CASH", "", "");
         assertEquals("INI-26120001", store.setOpening("book", "admin", before, null));
-        var prior = store.findOpening("book", "CASH").orElseThrow();
-        var after = new JournalSubmission(UUID.randomUUID(), Type.OPENING, date.plusMonths(1), 0,
+        assertEquals("INI-26120002", store.setOpening("book", "admin", after, null));
+        var report = store.report("book", first, end, end);
+        assertEquals(BigInteger.valueOf(300), report.cashToday());
+        var cash = report.balances().stream().filter(b -> b.account().id().equals("CASH")).findFirst().orElseThrow();
+        assertEquals(BigInteger.valueOf(300), cash.amount());
+        assertEquals(BigInteger.valueOf(-200), cash.change());
+        var prior = store.findOpening("book", "CASH", middle).orElseThrow();
+        var correction = new JournalSubmission(UUID.randomUUID(), Type.OPENING, middle, 0,
                 "", "", "CASH", "", "");
-        assertThrows(JournalStore.TransactionChanged.class, () -> store.setOpening("book", "admin", after, null));
-        assertEquals("INI-27010001", store.setOpening("book", "admin", after, prior));
-        var opening = store.findOpening("book", "CASH").orElseThrow();
-        assertEquals(0, opening.amount());
-        assertEquals(after.date(), opening.date());
-        assertTrue(store.findById("book", prior.id()).isEmpty());
-        assertEquals(1, book.rows().size());
-        assertEquals("INI-27010001", store.setOpening("book", "admin", after, prior));
-        assertEquals(BigInteger.ZERO, store.spending("book", date, opening.date()).total());
+        assertThrows(JournalStore.TransactionChanged.class, () -> store.setOpening("book", "admin", correction, null));
+        assertEquals("INI-26120002", store.setOpening("book", "admin", correction, prior));
+        assertEquals("INI-26120002", store.setOpening("book", "admin", correction, prior));
+        assertEquals(0, store.findOpening("book", "CASH", middle).orElseThrow().amount());
+        assertEquals(500, store.findOpening("book", "CASH", first).orElseThrow().amount());
+        assertEquals(2, book.rows().size());
+        assertEquals(BigInteger.ZERO, store.spending("book", first, end).total());
     }
 
     @Test
